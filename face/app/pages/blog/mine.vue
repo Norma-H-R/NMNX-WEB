@@ -1,20 +1,40 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { fetchMyBlogs, fetchMyStats, type Blog } from '~/composables/useBlog'
+import { fetchMyBlogsLive, fetchMyStatsLive, type Blog } from '~/composables/useBlog'
+import { useAccount } from '~/composables/useAccount'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
- * 我的博客（/blog/mine）—— **只有自己看得到**。
+ * 我的博客（/blog/mine）—— **只有自己看得到**，数据来自数据库（**要登录**）。
  *
  * 用户明确要的两件事：
  *   1. 每篇能看到**点赞 / 收藏 / 拉黑**三个数（拉黑只有作者自己能看到，见文档决策 7）
  *   2. 草稿和已发布分开看
  *
- * 数据走 useBlog 的假数据；正式环境要登录（`auth:member`），未登录应跳登录。
+ * ⚠️ **`server: false`（只在客户端取数），这条不能省**：
+ *    会员令牌存在 localStorage 里，**服务端渲染时读不到它** ——
+ *    硬在服务端取只会拿到 401，然后把"未登录/空列表"画进首屏，
+ *    再等客户端补数据，用户会看到一次闪烁。
+ *    所以这一页的数据在客户端取，首屏交给 `pending` 画占位。
+ *    `watch: [token]` 是为了"令牌稍后才恢复出来"的情况：一到就自动重取。
  */
+const { token } = useAccount()
 
-const blogs = ref<Blog[]>(fetchMyBlogs())
-const stats = computed(() => fetchMyStats())
+const { data: blogsData, pending } = await useAsyncData(
+  'blog:mine',
+  () => fetchMyBlogsLive(token.value),
+  { server: false, watch: [token] },
+)
+
+const { data: statsData } = await useAsyncData(
+  'blog:mine:stats',
+  () => fetchMyStatsLive(token.value),
+  { server: false, watch: [token] },
+)
+
+const blogs = computed<Blog[]>(() => blogsData.value ?? [])
+
+const stats = computed(() => statsData.value ?? { posts: 0, like: 0, favorite: 0, block: 0, view: 0 })
 
 const tab = ref<'all' | 'published' | 'draft'>('all')
 

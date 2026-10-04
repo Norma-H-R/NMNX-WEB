@@ -691,3 +691,69 @@ export async function fetchPublicBlog(slug: string): Promise<Blog> {
 
   return toBlog(data)
 }
+
+// ---------------------------------------------------------------------------
+// 我的博客（要登录）—— `/blog/mine` 用
+// ---------------------------------------------------------------------------
+
+/** 我的累计（对应后端 `/member/blogs/stats` 的 `stats`） */
+export interface MyBlogStats {
+  posts: number
+  like: number
+  favorite: number
+  block: number
+  view: number
+}
+
+/**
+ * 我的博客列表（**含草稿**）。
+ *
+ * 边界/注意：
+ *   1. **未登录时直接返回空数组、不发请求** —— 没令牌打过去只会拿 401，
+ *      而"没登录"不是错误、不该让页面报错（调用方也就不用区分 401 和其它失败）。
+ *   2. 这条接口的 `author` 是 **null**（"我的"列表不重复给作者），
+ *      映射成 `{ id: 0, name: '' }` —— 页面本来也不该在我的列表里显示作者名。
+ *
+ * @param token 会员令牌（未登录传 null）
+ * @returns 我的博客（含草稿）
+ * @throws ApiError 令牌失效或后端不可用
+ */
+export async function fetchMyBlogsLive(token: string | null): Promise<Blog[]> {
+  if (token === null || token === '') {
+    return []
+  }
+
+  const data = await apiRequest<{ items: ApiBlog[] }>('/api/v1/member/blogs', { token })
+
+  return (data.items ?? []).map(toBlog)
+}
+
+/**
+ * 我的累计数（篇数 / 总赞 / 总藏 / 总拉黑 / 总浏览）。
+ *
+ * ⚠️ 后端的字段叫 **`blog`**（篇数），前端类型叫 `posts` —— 映射在这里改一次，
+ *    页面里就统一用 `posts`（不然每个页面都要记住两套名字）。
+ *
+ * @param token 会员令牌（未登录传 null）
+ * @returns 累计数（未登录时为全 0）
+ * @throws ApiError 令牌失效或后端不可用
+ */
+export async function fetchMyStatsLive(token: string | null): Promise<MyBlogStats> {
+  const empty: MyBlogStats = { posts: 0, like: 0, favorite: 0, block: 0, view: 0 }
+
+  if (token === null || token === '') {
+    return empty
+  }
+
+  const data = await apiRequest<{
+    stats: { blog: number, like: number, favorite: number, block: number, view: number }
+  }>('/api/v1/member/blogs/stats', { token })
+
+  return {
+    posts: data.stats?.blog ?? 0,
+    like: data.stats?.like ?? 0,
+    favorite: data.stats?.favorite ?? 0,
+    block: data.stats?.block ?? 0,
+    view: data.stats?.view ?? 0,
+  }
+}
