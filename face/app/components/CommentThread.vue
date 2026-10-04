@@ -1,6 +1,16 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
-import { currentMemberId, fetchComments, fetchPublicComments, type Comment } from '~/composables/useComments'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+import {
+  createComment,
+  currentMemberId,
+  deleteComment,
+  fetchPublicComments,
+  reactToComment,
+  type Comment,
+  type CommentReaction,
+} from '~/composables/useComments'
+import { useAccount } from '~/composables/useAccount'
+import { ApiError } from '~/composables/useApi'
 import CommentNode from '~/components/comment/CommentNode.vue'
 
 /**
@@ -71,6 +81,85 @@ watch(fetched, (value) => { own.value = value ?? [] }, { immediate: true })
 
 const items = computed(() => props.nodes ?? own.value)
 
+/*
+ * 登录态与令牌：评论的写操作**全都要登录**，未登录时不该发请求（只会拿 401）。
+ * 这里只在**顶层**用（子层不重复持有状态，交互一律冒泡到顶层处理）。
+ */
+const { logged, token } = useAccount()
+
+/** 当前这条评论能不能由我删（后端也判，这里只决定按钮显不显示） */
+const canDelete = (node: Comment): boolean => logged.value && node.user.id === currentMemberId()
+
+/**
+ * 在评论树里按 id 找到一条评论（含子孙）。
+ *
+ * 为什么需要它：发评论成功后要拿服务端返回的真实评论**替换**掉本地那条临时条目，
+ * 而"临时条目"和"真实评论"的 id 不同（临时的是 `Date.now()`），
+ * 所以替换时得先按临时 id 定位到它在树里的位置。
+ *
+ * 边界/注意：
+ *   `own.value` 是**当前这一层**的数据 —— 顶层组件里它就是整棵树（因为子层是
+ *   同一个 `own` 里的子数组）。所以替换操作只在**顶层**做，子层收到的 `nodes` 是
+ *   同一个数组的引用，改了就都改到了。
+ *
+ * @param id 要替换的评论 id
+ * @param next 新对象（null 表示删除）
+ * @returns 找到并替换返回 true
+ */
+function replaceInTree(id: number, next: Comment | null): boolean {
+  const walk = (list: Comment[]): boolean => {
+    for (let i = 0; i < list.length; i++) {
+      const node = list[i]!
+
+      if (node.id === id) {
+        if (next === null) {
+          list.splice(i, 1)
+        } else {
+          // 保留子节点：服务端返回的是"刚创建的那条"，本身没有 children
+          next.children = node.children
+          list[i] = next
+        }
+
+        return true
+      }
+
+      if (node.children.length > 0 && walk(node.children)) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  return walk(own.value)
+}
+
+/** 按路径找父评论对象（发回复时要用它挂子节点） */
+function findInTree(id: number): Comment | null {
+  const walk = (list: Comment[]): Comment | null => {
+    for (const node of list) {
+      if (node.id === id) {
+        return node
+      }
+
+      const hit = walk(node.children)
+
+      if (hit !== null) {
+        return hit
+      }
+    }
+
+    return null
+  }
+
+  return walk(own.value)
+}
+
+/** 写操作失败的原因（未登录、被拒、网络…）—— 显示在输入区下方 */
+const actionError = ref('')
+/** 正在提交（防连点：不做的话连点两次会发两条一样的评论） */
+const posting = ref(false)
+
 /** 折叠状态（每个实例只管自己这一层） */
 const collapsed = reactive<Record<number, boolean>>({})
 
@@ -130,7 +219,67 @@ const visible = computed(() =>
 // ---------------------------------------------------------------------------
 // 交互：统一往上传，由**顶层**那一份数据来改 —— 子层不各自持有一份状态
 // ---------------------------------------------------------------------------
-const onReact = (node: Comment, kind: Kind) => emit('react', node, kind)
+
+/**
+ * 评论互动（赞 / 踩 / 收藏）—— **真的写库**。
+ *
+ * ⚠️ 这里与博客互动有一个重要区别：**评论接口会返回权威的 `stats` 与 `mine`**，
+ *    所以不用"手动 +1 + 失败回滚"那套 —— **直接用服务端算好的数字覆盖本地**。
+ *    这样连点两下也不会和服务器算出的值打架（手动加法的版本会）。
+ *
+ * 子层继续冒泡到顶层处理（`onReact` 被递归组件转发上来），
+ * 所以"乐观更新/失败回滚"只写一份。
+ *
+ * 边界/注意：
+ *   1. **未登录不发请求**（就是 401），只留一句提示；
+ *   2. **不能给自己的评论互动**（后端 403 `BLOG_SELF_REACTION`）——
+ *      前端先拦一道，省一次必然失败的请求，也让提示更明白；
+ *   3. 失败的提示**用后端给的 message**，不自己拼。
+ *
+ * @param node 目标评论
+ * @param kind 互动类型（like / dislike / favorite —— 评论**没有** block）
+ */
+const onReact = async (node: Comment, kind: Kind) => {
+  if (!logged.value || token.value === null) {
+    actionError.value = '登录后才能互动。'
+
+    return
+  }
+
+  if (node.user.id === currentMemberId()) {
+    actionError.value = '不能给自己的评论点赞。'
+
+    return
+  }
+
+  const key = kind === 'like' ? 'like' : kind === 'dislike' ? 'dislike' : 'favorite'
+  const before = { ...node.stats }
+  const mineBefore = { ...node.mineState }
+  const on = !node.mineState?.[`${kind}ed` as 'liked' | 'disliked' | 'favorited']
+
+  // ① 乐观：先动本地，点击立刻有反馈
+  node.stats[key] += on ? 1 : -1
+  node.mineState = { ...node.mineState, [`${kind}ed`]: on }
+
+  try {
+    // ② 真写库，并用**服务端返回的权威数字**覆盖
+    const state = await reactToComment(node.id, kind as CommentReaction, on, token.value)
+
+    node.stats = { ...node.stats, ...state.stats }
+
+    if (state.mine !== null) {
+      node.mineState = { ...node.mineState, ...state.mine }
+    }
+
+    actionError.value = ''
+  } catch (caught) {
+    // ③ 回滚
+    node.stats = before
+    node.mineState = mineBefore
+    actionError.value = caught instanceof ApiError ? caught.message : '操作没成功，请重试。'
+  }
+}
+
 const onReply = (node: Comment) => {
   if (props.isChild) {
     emit('reply', node)
@@ -146,13 +295,34 @@ function toggle(node: Comment) {
   collapsed[node.id] = !collapsed[node.id]
 }
 
-function submit() {
+/**
+ * 提交评论（顶层或回复）—— **真的落库**。
+ *
+ * 三段式（与互动一致）：
+ *   ① 先在本地插一条**临时**评论（`id` 用 `Date.now()`）—— 立刻能看到自己发的话；
+ *   ② 调 `createComment` 落库；
+ *   ③ 成功 → 用**服务端返回的真实评论替换**临时条目（拿到真 id、真时间、真统计）；
+ *      失败 → **删掉临时条目**并提示。
+ *
+ * ⚠️ 失败必须删掉那条临时的：留着的话，用户会看到一条"发出去但实际不存在"的评论，
+ *    刷新就消失 —— 那比"报警失败"更让人困惑。
+ */
+async function submit() {
   const body = draft.value.trim()
-  if (!body) return
+  if (!body || posting.value) return
+
+  if (!logged.value || token.value === null) {
+    actionError.value = '登录后才能发言。'
+
+    return
+  }
 
   const parent = replyTo.value
-  const next: Comment = {
-    id: Date.now(),
+
+  // ① 乐观插入（临时条目：id 用时间戳，且记下来以便替换/删除）
+  const tempId = Date.now()
+  const optimistic: Comment = {
+    id: tempId,
     parentId: parent ? parent.id : null,
     depth: parent ? parent.depth + 1 : 1,
     path: '',
@@ -165,15 +335,84 @@ function submit() {
   }
 
   if (parent) {
-    parent.children.unshift(next)
+    parent.children.unshift(optimistic)
     parent.stats.reply += 1
     collapsed[parent.id] = false
   } else {
-    own.value.unshift(next)
+    own.value.unshift(optimistic)
   }
 
+  // 清空输入框：让用户能立刻接着打字，不用等网络
   draft.value = ''
   replyTo.value = null
+  posting.value = true
+  actionError.value = ''
+
+  try {
+    // ② 落库
+    const created = await createComment(
+      props.targetType,
+      props.targetId,
+      body,
+      parent ? parent.id : null,
+      token.value,
+    )
+
+    // ③ 用真实评论替换临时条目
+    replaceInTree(tempId, created)
+  } catch (caught) {
+    // ③' 失败：把临时条目撤掉，并把输入内容还回去（别让用户白打一遍）
+    if (parent) {
+      const hit = parent.children.findIndex((a) => a.id === tempId)
+
+      if (hit >= 0) {
+        parent.children.splice(hit, 1)
+        parent.stats.reply -= 1
+      }
+    } else {
+      const hit = own.value.findIndex((a) => a.id === tempId)
+
+      if (hit >= 0) {
+        own.value.splice(hit, 1)
+      }
+    }
+
+    if (draft.value === '') {
+      draft.value = body
+    }
+
+    actionError.value = caught instanceof ApiError ? caught.message : '发言失败，请重试。'
+  } finally {
+    posting.value = false
+  }
+}
+
+/**
+ * 删除评论（只用于自己发的那条）。
+ *
+ * 后端是**软删 + 清空正文**，所以这里**不从树里移除**：
+ * 留着壳，让子回复不变成孤儿（服务端返回的树也是这么给的 —— `body` 为空，
+ * 渲染成"该评论已删除"）。这一点和"失败时删掉临时条目"是两回事，别混。
+ */
+async function remove(node: Comment) {
+  if (!logged.value || token.value === null) {
+    actionError.value = '登录后才能删除。'
+
+    return
+  }
+
+  const bodyBefore = node.body
+
+  // 乐观：先把正文清空（视觉上立刻变成"已删除"）
+  node.body = ''
+
+  try {
+    await deleteComment(node.id, token.value)
+    actionError.value = ''
+  } catch (caught) {
+    node.body = bodyBefore
+    actionError.value = caught instanceof ApiError ? caught.message : '删除没成功，请重试。'
+  }
 }
 
 const replyName = computed(() => replyTo.value?.user.name ?? '')
@@ -216,12 +455,26 @@ const replyName = computed(() => replyTo.value?.user.name ?? '')
           v-model="draft"
           class="box__ta"
           rows="2"
-          :placeholder="replyTo ? `回复 ${replyName}…` : '写点你的看法…'"
+          :disabled="!logged"
+          :placeholder="logged
+            ? (replyTo ? `回复 ${replyName}…` : '写点你的看法…')
+            : '登录后才能发言'"
         />
 
         <div class="box__foot">
-          <span class="box__tip">纯文本，支持贴链接</span>
-          <button type="button" class="box__ok" :disabled="!draft.trim()" @click="submit">
+          <!-- 写操作的结果都显示在这一行：未登录、发布中、失败原因 -->
+          <span class="box__tip">
+            <em v-if="actionError" class="box__err">{{ actionError }}</em>
+            <template v-else-if="!logged">登录后才能发言</template>
+            <template v-else-if="posting">正在发送…</template>
+            <template v-else>纯文本，支持贴链接</template>
+          </span>
+          <button
+            type="button"
+            class="box__ok"
+            :disabled="!draft.trim() || !logged || posting"
+            @click="submit"
+          >
             发表
           </button>
         </div>
@@ -234,12 +487,13 @@ const replyName = computed(() => replyTo.value?.user.name ?? '')
         <CommentNode
           :comment="c"
           :hue="(c.user.id * 47) % 360"
-          :mine="c.user.id === currentMemberId()"
+          :mine="canDelete(c)"
           :collapsed="!!collapsed[c.id]"
           :hidden="descendants(c)"
           @react="(k) => onReact(c, k)"
           @reply="onReply(c)"
           @toggle="toggle(c)"
+          @remove="remove(c)"
         />
 
         <!-- 子树：递归自己；折叠就整个不渲染 -->
@@ -248,8 +502,11 @@ const replyName = computed(() => replyTo.value?.user.name ?? '')
             :nodes="c.children"
             :is-child="true"
             :max-depth="maxDepth - 1"
+            :target-type="targetType"
+            :target-id="targetId"
             @react="onReact"
             @reply="onReply"
+            @remove="remove"
           />
         </div>
       </div>
@@ -419,6 +676,12 @@ const replyName = computed(() => replyTo.value?.user.name ?? '')
 .box__tip {
   font-size: 11.5px;
   color: var(--muted);
+}
+
+/* 失败提示用告警色，和"纯文本，支持贴链接"这种说明区分开 */
+.box__err {
+  color: var(--gold);
+  font-style: normal;
 }
 
 .box__ok {

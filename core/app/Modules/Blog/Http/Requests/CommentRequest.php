@@ -9,17 +9,19 @@ declare(strict_types=1);
  * 用途：校验评论的载体（`target_type` / `target_id`）、父评论与正文。
  * 谁在调：CommentController::store()。
  *
- * ⚠️ `target_type` 本期**只允许 `blog`**。
- *    论坛落地时这里加一个 `forum_post` 即可 —— 但请连同 CommentService 的
- *    `bumpTargetCommentCount()` 一起加，漏掉那边的话评论数不会更新。
+ * ⚠️ `target_type` **允许 `blog` 与 `forum_post`**（原来只有 `blog`）。
+ *    这条白名单是"能不能往某个对象上发评论"的唯一开关 ——
+ *    漏加一种类型，表现是"**读得到、写不了**"：读接口不校验它，
+ *    所以列表能正常返回，而发评论一律 422。这种半通状态很难一眼看出来。
  *
- * @version 0.1.0
+ * @version 0.2.0
  * @since   2026-10-04
  * @see     docs/modules/10-blog.md
  */
 
 namespace App\Modules\Blog\Http\Requests;
 
+use App\Modules\Blog\Models\Reaction;
 use App\Modules\Blog\Services\ReactionService;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -69,12 +71,34 @@ final class CommentRequest extends FormRequest
      *
      * @version 0.1.0
      * @since   2026-10-04
-     * @todo    论坛落地时把 `forum_post` 加进 target_type 的白名单
+     * @todo    无
      */
     public function rules(): array
     {
         return [
-            'target_type' => ['required', 'string', Rule::in([ReactionService::TARGET_BLOG])],
+            /*
+             * ⚠️ **必须同时带上论坛**（原来只有 `TARGET_BLOG`）。
+             *
+             * 这里原先的 @todo 写着"论坛落地时把 forum_post 加进来"，但一直没加 ——
+             * 而论坛**已经在跑**（公开读、发帖、后台管理都通了，库里也已有评论数据）。
+             * 后果很隐蔽：**读得到、写不了** —— `GET /comments?target_type=forum_post`
+             * 正常返回，但 `POST /comments` 一律 422「所选的 target type 无效」。
+             * 前端接上评论框之后，用户在论坛帖下发评论会直接失败。
+             *
+             * 这个白名单是**白名单**：只放行"我们确实支持的对象类型"，
+             * 加类型时要连 CommentService::bumpTargetCommentCount() 的分支一起加，
+             * 否则会出现"评论落库了、但帖子上的评论数永远是 0"。
+             */
+            /*
+             * ⚠️ 用 `Reaction::TARGET_FORUM_POST`（**模型**上的常量）而不是 `ReactionService` ——
+             *    两个类各有一套目标类型常量，而 `forum_post` **只在 `Reaction` 模型上有**。
+             *    写错会在运行时报 "Undefined constant"，而不是编译期报错，
+             *    也就是说**只有真发一条论坛评论才会发现**。
+             */
+            'target_type' => ['required', 'string', Rule::in([
+                ReactionService::TARGET_BLOG,
+                Reaction::TARGET_FORUM_POST,
+            ])],
             'target_id' => ['required', 'integer', 'min:1'],
             'parent_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'body' => ['required', 'string', 'max:'.self::MAX_BODY],

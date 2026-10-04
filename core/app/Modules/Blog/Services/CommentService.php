@@ -30,6 +30,8 @@ namespace App\Modules\Blog\Services;
 use App\Models\User;
 use App\Modules\Blog\Models\Blog;
 use App\Modules\Blog\Models\Comment;
+use App\Modules\Blog\Models\Reaction;
+use App\Modules\Forum\Models\ForumPost;
 use App\Modules\Support\ErrorCode;
 use App\Modules\Support\Exceptions\ApiException;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -495,28 +497,39 @@ final class CommentService
     }
 
     /**
-     * 增减目标对象上的评论总数。
+     * 增减目标对象上的评论总数（冗余计数列）。
      *
      * 边界/注意：
-     *   本期只处理 `blog`。论坛落地时在这里加一个分支即可 ——
-     *   这也说明"目标类型"的知识应该只在这一处，别散到各个 Controller 里。
+     *   1. **"目标类型 → 表"的知识只在这一处** —— 别散到各个 Controller 里。
+     *      加一种可评论的对象，就只改这里的 `match`（外加 CommentRequest 的白名单）。
+     *   2. 原来只有 `blog` 分支，`forum_post` 直接 `return` ——
+     *      于是**论坛帖上的评论数永远是 0**：评论落了库、帖子上却看不出来。
+     *   3. 减少时加 `> 0` 条件，避免并发下把计数减成负数（负数比"不准"更难看）。
      *
      * @param  string  $targetType  目标类型
      * @param  int  $targetId  目标 ID
      * @param  int  $delta  +1 或 -1
      * @return void
      *
-     * @version 0.1.0
+     * @version 0.2.0
      * @since   2026-10-04
-     * @todo    论坛落地时补 `forum_post` 分支
+     * @todo    无
      */
     private function bumpTargetCommentCount(string $targetType, int $targetId, int $delta): void
     {
-        if ($targetType !== ReactionService::TARGET_BLOG) {
+        // 认不出的类型**什么也不做**（不是"当博客处理"）—— 白名单已在校验层挡过
+        $model = match ($targetType) {
+            ReactionService::TARGET_BLOG => Blog::class,
+            Reaction::TARGET_FORUM_POST => ForumPost::class,
+            default => null,
+        };
+
+        if ($model === null) {
             return;
         }
 
-        $query = Blog::query()->whereKey($targetId);
+        /** @var \Illuminate\Database\Eloquent\Builder<*> $query */
+        $query = $model::query()->whereKey($targetId);
 
         if ($delta < 0) {
             $query->where('comment_count', '>', 0);
@@ -526,24 +539,36 @@ final class CommentService
     }
 
     /**
-     * 判断当前用户是不是目标对象的作者。
+     * 判断当前用户是不是**目标对象的作者**（博主 / 楼主）。
+     *
+     * 边界/注意：
+     *   这个判断决定"能不能删别人在自己地盘下的评论"。
+     *   原来只认 `blog`，`forum_post` 一律返回 false ——
+     *   后果是**楼主删不掉自己帖子下别人的评论**（只有评论作者本人能删自己的）。
      *
      * @param  User  $user  当前登录会员
      * @param  Comment  $comment  评论
      * @return bool  是目标对象作者返回 true
      *
-     * @version 0.1.0
+     * @version 0.2.0
      * @since   2026-10-04
      * @todo    无
      */
     private function isTargetOwner(User $user, Comment $comment): bool
     {
-        if ($comment->target_type !== ReactionService::TARGET_BLOG) {
+        $model = match ($comment->target_type) {
+            ReactionService::TARGET_BLOG => Blog::class,
+            Reaction::TARGET_FORUM_POST => ForumPost::class,
+            default => null,
+        };
+
+        if ($model === null) {
             return false;
         }
 
-        $blog = Blog::query()->find($comment->target_id);
+        $target = $model::query()->find($comment->target_id);
 
-        return $blog !== null && (int) $blog->user_id === (int) $user->getKey();
+        // 作者的列都叫 user_id（博客与论坛帖一致），所以不用分支
+        return $target !== null && (int) $target->user_id === (int) $user->getKey();
     }
 }

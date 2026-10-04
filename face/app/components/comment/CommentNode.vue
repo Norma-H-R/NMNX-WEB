@@ -31,6 +31,8 @@ const emit = defineEmits<{
   (e: 'react', kind: 'like' | 'dislike' | 'favorite'): void
   (e: 'reply'): void
   (e: 'toggle'): void
+  /** 请求删除这条评论（只有 `mine` 为真时模板才会画出删除按钮） */
+  (e: 'remove'): void
 }>()
 
 /** 分值：赞 - 踩（Reddit 显示的是净值，不是两个分开的数） */
@@ -146,6 +148,15 @@ function segments(text: string): Segment[] {
         @click="emit('react', 'favorite')"
       >
         <span class="act__i">★</span> 收藏
+      </button>
+
+      <!--
+        删除：只对**我自己的**评论显示（`:mine` 由父级算出，它同时考虑登录态）。
+        父级为什么把这个 prop 叫 `mine` 却用于"能不能删"：
+        能删的判据就是"这条是不是我发的"，两者本来是一致的。
+      -->
+      <button v-if="mine" type="button" class="act act--del" @click="emit('remove')">
+        <span class="act__i">🗑</span> 删除
       </button>
 
       <button type="button" class="act" @click="emit('toggle')">
