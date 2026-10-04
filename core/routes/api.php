@@ -15,6 +15,7 @@ use App\Modules\Content\Http\Controllers\AdminMomentController;
 use App\Modules\Content\Http\Controllers\PublicAnnouncementController;
 use App\Modules\Content\Http\Controllers\PublicMomentController;
 use App\Modules\Content\Http\Controllers\PublicPostController;
+use App\Modules\Content\Http\Controllers\PublicReportController;
 use App\Modules\Support\Http\Controllers\AdminOverviewController;
 use App\Modules\Forum\Http\Controllers\AdminForumController;
 use App\Modules\Forum\Http\Controllers\AdminModeratorApplicationController;
@@ -150,6 +151,19 @@ Route::prefix('v1')->group(function () {
 
         // 动态**没有详情接口** —— 它一两句话，列表里已经全给了（硬做只会多一个重复页面）
         Route::get('/moments', [PublicMomentController::class, 'index']);
+
+        /*
+        | 回测报告（模块 02 Content）—— 公开读，无需登录。
+        |
+        | 官网 /reports 那 12 份此前是**前端用固定种子现造出来的**
+        | （`useReports.ts` 里一段 `seeded()` 逻辑）。现在改成读这里。
+        |
+        | ⚠️ 列表一并给 `strategies` / `symbols` 两个筛选清单，
+        |    而且它们**从已发布数据里现取**（不是写死常量）——
+        |    前台那两个下拉与内容永远一致，后台加了新品种筛选里立刻就有。
+        */
+        Route::get('/reports', [PublicReportController::class, 'index']);
+        Route::get('/reports/{slug}', [PublicReportController::class, 'show']);
 
         /*
         | 分类与标签（**全局字典**，横切能力 —— 文章 / 博客 / 论坛共用同一套）。
