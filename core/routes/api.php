@@ -8,6 +8,7 @@ use App\Modules\Blog\Http\Controllers\CommentController;
 use App\Modules\Blog\Http\Controllers\MemberBlogController;
 use App\Modules\Blog\Http\Controllers\PublicBlogController;
 use App\Modules\Content\Http\Controllers\AdminPostController;
+use App\Modules\Blog\Http\Controllers\PublicAuthorController;
 use App\Modules\Content\Http\Controllers\PublicPostController;
 use App\Modules\Forum\Http\Controllers\AdminForumController;
 use App\Modules\Forum\Http\Controllers\MemberForumController;
@@ -111,6 +112,19 @@ Route::prefix('v1')->group(function () {
         */
         Route::get('/posts', [PublicPostController::class, 'index']);
         Route::get('/posts/{slug}', [PublicPostController::class, 'show']);
+
+        /*
+        | 作者公开资料（补上的缺口）。
+        |
+        | 前端 `useBlog.ts` 里的 `fetchAuthor` / `fetchAuthorBlogs` 一直调着这两个路径，
+        | 但后端从来没实现 —— 所以作者主页 `/u/{id}` 与博客详情页左侧那张作者卡
+        | 看到的都是本地假数据编出来的人。
+        |
+        | ⚠️ `whereNumber` 不能省：控制器的方法签名是 `int $id`，
+        |    不约束的话 `/authors/abc` 会在传参时抛类型错误变成 500（而不是干净的 404）。
+        */
+        Route::get('/authors/{id}', [PublicAuthorController::class, 'show'])->whereNumber('id');
+        Route::get('/authors/{id}/blogs', [PublicAuthorController::class, 'blogs'])->whereNumber('id');
     });
 
     /*
