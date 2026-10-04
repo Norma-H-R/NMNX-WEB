@@ -20,6 +20,7 @@ declare(strict_types=1);
 namespace App\Modules\Crypto;
 
 use App\Modules\Crypto\Contracts\Encryptor;
+use App\Modules\Crypto\Encryptors\AesGcmEncryptor;
 use App\Modules\Crypto\Encryptors\NullEncryptor;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
@@ -43,11 +44,11 @@ final class CryptoServiceProvider extends ServiceProvider
      *
      * @throws InvalidArgumentException 当 config('crypto.driver') 是未支持的值时
      *
-     * @version 0.1.0
+     * @version 1.0.0
      *
      * @since   2026-10-03
      *
-     * @todo    实现真实算法后，在这里的 match 里加分支（如 'aes-gcm'）
+     * @todo    无
      */
     public function register(): void
     {
@@ -55,12 +56,23 @@ final class CryptoServiceProvider extends ServiceProvider
             $driver = (string) config('crypto.driver', 'null');
 
             return match ($driver) {
-                // 透传实现不需要密钥，所以**不构造 KeyRing** ——
-                // KeyRing 会在构造时校验密钥表，一期尚未配 CRYPTO_SECRET，
-                // 依赖它会导致启动即崩（详见 NullEncryptor 的构造函数注释）。
+                /*
+                 * 透传实现不需要密钥，所以**不构造 KeyRing** ——
+                 * KeyRing 会在构造时校验密钥表，没配 CRYPTO_SECRET 时
+                 * 依赖它会导致启动即崩（详见 NullEncryptor 的构造函数注释）。
+                 */
                 'null' => new NullEncryptor((string) config('crypto.key_id', 'k1')),
+
+                /*
+                 * 真实加密（AES-256-GCM）。**需要密钥**，所以这里构造 KeyRing ——
+                 * 它会在构造时校验密钥表：没配或配错会**启动即抛异常**。
+                 * 这是**有意的**（见边界第 2 条）：宁可起不来，
+                 * 也不要"以为在加密、其实在存明文"。
+                 */
+                'aes-gcm' => new AesGcmEncryptor(KeyRing::fromConfig()),
+
                 default => throw new InvalidArgumentException(
-                    "未知的加密驱动 [{$driver}]。config/crypto.php 的 driver 目前只支持：null。"
+                    "未知的加密驱动 [{$driver}]。config/crypto.php 的 driver 目前支持：null、aes-gcm。"
                 ),
             };
         });
