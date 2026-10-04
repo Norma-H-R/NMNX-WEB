@@ -1,19 +1,45 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { marked } from 'marked'
-import { BOARDS } from '~/composables/useForum'
+import { fetchPublicBoards, type Board } from '~/composables/useForum'
+import { ApiError, apiRequest } from '~/composables/useApi'
+import { useAccount } from '~/composables/useAccount'
 
 /**
- * 发帖（/forum/new）。
+ * 发帖（/forum/new）—— **已经接上接口**（不再是假发布）。
  *
- * ⚠️ **半成品**：这一版只有表单与预览，**没有接上传、没有接接口、没做登录拦截**
- *    （已记进 core/docs/modules/11-forum.md 的待办）。
- *    正文是 Markdown，发布时该进的是 `body_md`，和博客一个规矩。
+ * 三件事都从假变真：
+ *   1. **版块列表**：从 `/public/forum/boards` 取（原来读本地假数据的 `BOARDS`）；
+ *   2. **发布**：`POST /api/v1/member/forum/posts`，成功后跳帖子详情；
+ *   3. **登录**：令牌来自 `useAccount`（没登录直接提示，不发请求）。
  *
- * 正式环境要 `auth:member`；发布走 `POST /api/v1/member/forum/posts`。
+ * ⚠️ 这里的 `marked` **只用于本地预览** —— 渲染的是作者自己还没提交的草稿，
+ *    不入库。正文的 HTML 一律由**服务端**渲染并过滤（`Support\Markdown`），
+ *    提交给后端的是 Markdown 源 `body_md`。
+ *
+ * ⚠️ 提交字段用 **`board_id`**：后端对"编辑"把 `board_id` 设成了 prohibited
+ *    （换版块要维护两个版块的计数，且会断掉原版块的讨论上下文），
+ *    反过来说**创建时它是必填**。
+ *
+ * ⚠️ `server: false`：版块列表本身是公开数据，但这一页要登录才能用，
+ *    在服务端取一遍没有意义（还会让首屏多一次无用请求）。
  */
 
-const boardId = ref(BOARDS[1]!.id)
+const { token } = useAccount()
+
+const { data: boardsData } = await useAsyncData('forum:boards', () => fetchPublicBoards(), { server: false })
+
+const boards = computed<Board[]>(() => boardsData.value ?? [])
+
+/** 发到哪个版：列表到了之后默认选第一个（0 = 还没选） */
+const boardId = ref(0)
+
+watch(boards, (list) => {
+  if (boardId.value === 0 && list.length > 0) {
+    boardId.value = list[0]!.id
+  }
+}, { immediate: true })
+
 const title = ref('')
 const body = ref('## 现象\n\n把遇到的问题写清楚。\n\n## 我试过的\n\n1. \n2. \n')
 const preview = ref(false)
@@ -21,11 +47,51 @@ const preview = ref(false)
 const previewHtml = computed(() => marked.parse(body.value, { async: false }) as string)
 const canPost = computed(() => title.value.trim().length > 0 && body.value.trim().length > 0)
 
-function submit() {
-  if (!canPost.value) return
+/** 提交中 / 失败原因（失败原因直接用后端给的 message） */
+const submitting = ref(false)
+const error = ref('')
 
-  // 假发布：真实环境是 POST /api/v1/member/forum/posts，成功后跳帖子详情
-  alert(`已发布到「${BOARDS.find((b) => b.id === boardId.value)?.name}」（当前是假保存）`)
+/**
+ * 发布。
+ *
+ * 边界/注意：
+ *   1. **未登录不发请求** —— 打过去只会拿 401，不如直接提示（省一次请求、提示也更清楚）；
+ *   2. 失败时把**后端给的 message 原样显示**（比如"标题过长""版块不存在"），
+ *      不要自己拼一句笼统的"发布失败" —— 那样用户只能猜；
+ *   3. `submitting` 防连点：不做的话连点两次会发出两个帖子。
+ */
+async function submit() {
+  if (!canPost.value || submitting.value) {
+    return
+  }
+
+  if (token.value === null) {
+    error.value = '请先登录再发帖。'
+
+    return
+  }
+
+  submitting.value = true
+  error.value = ''
+
+  try {
+    const data = await apiRequest<{ post: { slug: string } }>('/api/v1/member/forum/posts', {
+      method: 'POST',
+      token: token.value,
+      body: {
+        board_id: boardId.value,
+        title: title.value.trim(),
+        body_md: body.value,
+      },
+    })
+
+    // 成功后直接进详情页看结果（而不是留在表单上"发布成功"四个字）
+    await navigateTo(`/forum/${data.post.slug}`)
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '发布失败，请稍后重试。'
+  } finally {
+    submitting.value = false
+  }
 }
 
 useHead({ title: '发帖 · 论坛' })
@@ -43,7 +109,7 @@ useHead({ title: '发帖 · 论坛' })
         <label class="fld">
           <span class="fld__k">发到哪个版</span>
           <select v-model.number="boardId" class="fld__i">
-            <option v-for="b in BOARDS" :key="b.id" :value="b.id">{{ b.name }}</option>
+            <option v-for="b in boards" :key="b.id" :value="b.id">{{ b.name }}</option>
           </select>
         </label>
 
@@ -70,8 +136,18 @@ useHead({ title: '发帖 · 论坛' })
         </div>
 
         <div class="foot">
-          <span class="tip">发帖前搜一下，也许已经有人问过</span>
-          <button type="button" class="btn" :disabled="!canPost" @click="submit">发布</button>
+          <span class="tip">
+            <!-- 失败原因**直接用后端给的 message**（比如"标题不能超过 160 字"），
+                 不要笼统的"发布失败" —— 那样用户只能猜自己哪里写错了 -->
+            <em v-if="error" class="err">{{ error }}</em>
+            <template v-else>发帖前搜一下，也许已经有人问过</template>
+          </span>
+          <button
+            type="button"
+            class="btn"
+            :disabled="!canPost || submitting"
+            @click="submit"
+          >{{ submitting ? '发布中…' : '发布' }}</button>
         </div>
       </div>
     </div>
