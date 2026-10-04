@@ -102,33 +102,84 @@ face/cr*.png
 | **负责范围** | 论坛 + 产品（后端 + 后台页 + 官网页面） |
 | **做了什么** | ① 论坛：`Forum/Http/` + `Services/`（公开读 / 会员写 / 后台管理含 `show`+`pin`）<br>② 产品：`Product/Http/` + `Services/` + `admin/src/api/products.ts` + `ProductView.vue`<br>③ 博客后台管理（`AdminBlogController` + `BlogView.vue` + `permission:blog.read/blog.publish`）<br>④ 文章：给主链的 `AdminPostController` **补了 `show()`**、写了 `admin/src/api/posts.ts` + `PostManager.vue` + 改 `ArticleView.vue`<br>⑤ 官网：改 `SiteHeader`/`CommentThread`/`blog/[slug]`/`forum/[slug]`/`use*` 等，新增 `StickyTitle`<br>⑥ 文档：`11-forum.md`/`14-product.md` 补全、`CHANGELOG` 追加 `0.23.0`/`0.24.0` |
 
+### 2026-10-05 · 主链（A）
+
+| 项 | 内容 |
+|---|---|
+| **负责范围** | 官网（`face/`）+ 后台（`admin/`）的**接线**，以及接线时撞到的后端缺陷 |
+| **做了什么** | ① **评论**：发表 / 赞踩收藏 / 删除全部接真接口（此前"点了没反应"：`emit('react')` 上层没人接、`submit()` 纯本地插入）<br>② **投稿**：新建 / 编辑 / 封面上传（此前写 localStorage + `alert`；封面用 `blob:` 地址，服务器根本访问不到）<br>③ **注册**：接 `POST /member/register`（此前只回"注册接口开发中"）<br>④ **资格申请**：接 `POST /member/trial-applications`（此前只 `sent = true`）<br>⑤ **后台两页**：用户管理接真数据、**新增资格申请页**（含待处理红点）<br>⑥ 后端补缺：作者接口、上传注册册、试用申请表（详见下） |
+| **修掉的 6 个后端缺陷** | 见下面「本轮修掉的后端缺陷」——**其中 3 个会丢数据，1 个让整个论坛评论区不可用** |
+
+#### 本轮修掉的后端缺陷（**都是有实测证据的**）
+
+| # | 缺陷 | 后果 | 是怎么发现的 |
+|---|---|---|---|
+| **A-1** | **论坛评论写侧从未落地**：`CommentRequest` 的 `target_type` 白名单只有 `blog`；`CommentService` 的计数分支与楼主判断也只会处理 `blog` | **读得到、写不了**：`GET /comments?target_type=forum_post` 正常，`POST` 一律 **422**「所选的 target type 无效」；且论坛帖的 `comment_count` **永远是 0**；楼主删不掉自己帖下别人的评论 | 前端接评论框前先实测接口，拿到 422 才发现的。三处 `@todo` 都写着"论坛落地时…"，一直没做 |
+| **A-2** | **编辑回填拿不到 Markdown 源**：`toPayload` 的 `withBody` 只给 `body_html`；会员端也没有单篇读接口（`GET /member/blogs/{id}` 是 405） | 编辑器**空白打开**，用户一保存就**把正文清空** —— 这是**丢数据** | 实发一篇博客、取回来发现没有 `body_md`。文章模块早就为此补过 `GET /admin/posts/{id}`，博客这边同样的坑一直没堵 |
+| **A-3** | **Markdown 末尾换行被 `TrimStrings` 裁掉** | **反复编辑会让正文末尾的换行逐渐消失** —— 而末尾换行在 Markdown 里**有语义**（决定最后一行是否算独立块） | 回填往返比对时发现长度差 1：发 21 字节、库里 20 字节。从"库里就少了"排除出参，从"`toBlogData` 原样取 `input()`"排除业务代码，只剩框架中间件 |
+| **A-4** | 评论接口对**无评论的目标** 500：`CommentService` 对普通集合调了只有 Eloquent 集合才有的 `modelKeys()` | **任何还没有人评论的博客/帖子，评论区接口都是 500**（前端降级成空白，页面不崩，所以**很难发现**） | 论坛帖有评论所以通过、博客没有就 500 —— 两边一对比才看出来 |
+| **A-5** | `GET /posts/{post}` **被注册了两次**（两条链各补了一遍） | Laravel 不报错（后者生效），但"这条路由走哪个方法"变成靠猜 | 读 `routes/api.php` 时看到相邻两行完全一样 |
+| **A-6** | `RbacApiTest` 的 `adminHeaders()` **裸造管理员**（没有 `user_id`） | 那种管理员在权限体系里是"没有身份的人"，给 RBAC 写接口挂上 `permission:system.role` 之后，7 条测试全部 403 | 加了门禁后测试变红，一查演员本身就是错的 —— **403 是对的，是演员选错了** |
+
+> **一条规律**：这 6 个里有 **5 个是"两条链各做了一半"**造成的
+> （评论读写了、写没做；文章补了回填接口、博客没补；路由被各补一遍…）。
+> 这比"没做"更难发现，因为**表面上都工作**。
+
+#### 本轮新写的文档
+
+- `security.md` 新增 **6.7 节**（本轮安全加固与新增待办，含一条经验："界面上的写操作与真的写库必须一眼可辨"）
+- 本文的进度表与待处理清单
+
+---
+
 ### 待处理（**接手的人先看这里**）
 
-> 更新于 2026-10-04 · 主链
+> 更新于 2026-10-05 · 主链
 
 ```
-✅ 已解决：41 个文件已提交（77dc846）；face/cr*.png 已加 .gitignore 并删除；
-           工作区 git status = 0
+✅ 已解决（本轮关闭）：
+   · P0-1 提权（六条 RBAC 写接口漏挂 permission）—— 已修 + 4 条回归测试
+   · P0-2 评论存储型 XSS（CommentNode 的 v-html）—— 已改成片段 + 文本插值
+   · #3 三个详情页前端 marked 渲染 UGC —— 全部改为吃后端 body_html
+   · 官网四个模块的公开页全部接上真数据（文章 / 产品 / 博客 / 论坛）
+   · 评论（发表 + 互动 + 删除）、投稿（新建/编辑/封面）、注册、资格申请全部接真接口
+   · 后台用户管理接真数据 + 新增资格申请页（含待处理红点）
+   · 41 个文件已提交；face/cr*.png 已清；工作区 status = 0
 
-🔴 **最重要的一条发现**：官网的数据层**大部分还是假数据** ❌
-   后台侧 B 链确实接了真数据（BlogView / PermissionManager / RolePermissionPanel），
-   但 **face 的 composable 仍在本地造数**：
-     face/app/composables/useProduct.ts  ← 文件第 2 行自己写着「（当前是假数据）」
-     face/app/composables/useForum.ts    ← 待核
-     face/app/composables/useBlog.ts     ← 待核
-   用户要的"页面不再是死数据"，**官网这一侧当时并未实现**。
-   → **参照实现已就绪：`face/app/composables/usePosts.ts`**（零假数据，全走 API）
-      + `pages/articles/index.vue`、`pages/articles/[slug].vue`（用 `useAsyncData`）
-     改法：删掉 `seeded()` 造数 → `apiRequest` 打 `/api/v1/public/*`；
-     页面里的 `ref(fetchX())`（同步）要改成 `await useAsyncData(...)`。
+🟡 新增待办（本轮发现，都不是"坏"，是"没做完"）：
+   · **互动失败原因没有显示位**：博客列表页与详情页的 `reactError` 只赋值、模板里没有位置，
+     所以失败时用户只看到数字弹回去，看不到"为什么"。CommentThread 那处已补。
+   · **评论数没有就地更新**：发完评论，列表上那个"多少条评论"要刷新才变。
+   · `/u/{id}` 作者主页仍是假数据（后端接口已就绪，前端 `fetchAuthor` 还没切）
+   · `/blog/mine` 的**评论数**等次要字段仍来自假数据的 `countComments`
+   · `useBlog.ts` / `useForum.ts` 里**已无人调用的 mock 函数**可以清理（不清也不影响）
+   · 底部导航那类"全站装饰数据"（`useReports.ts` / `useProfileDecor.ts`）由另一条链在接
 
-🟠 文章（02）：后端 ✅ 6 条路由（article.* 分档）；官网 ✅ 已接真数据（主链，实测 view_count 真实 +1）；
-            后台 ArticleView / PostManager 由 B 链写到一半且**未验证**
-🟠 security.md 的 P0-2（CommentNode.vue 的 v-html → 存储型 XSS）仍未修
-🔴 security.md 的 P0-1（6 条 RBAC 写接口漏挂 permission:system.role）仍在
-⛔ 测试：文章/论坛/产品/博客的接口**一条测试都没有**（铁律 4 第 5 步被跳过）
-⛔ media（15）四张表未建（设计已定，见 modules/15-media.md）
-⛔ moments / announcements（02 剩余两块）未建
+🟠 文章（02）：后端 ✅；官网 ✅ 真数据；**后台 ArticleView / PostManager 仍未在浏览器里验过**
+🟠 论坛/产品/博客的接口**仍没有测试**（我只补了文章 11 条 + RBAC 4 条）
+⛔ 管理员注册（`POST /admin/register`）—— 后台登录页的"注册"仍是假 sleep
+⛔ moments / announcements（02 剩余两块）—— **表已建**，模型/接口/后台页未做
+⛔ media 的后台页（`MediaView` 仍是占位壳）—— 四张表已建、上传接口已通，后台页未做
+```
+
+**关于"另一条链"**（2026-10-05 又一次并行）：
+
+```
+它当时在动：admin（ArticleEdit/ArticleNew/TaxonomyView/editor）、
+           face（ApplyFab / useProfileDecor / useReports / forum/moderator / reports）、
+           core（全局分类标签体系 categories/tags/taggables + Support\Html）
+与我重叠的文件：apply.vue、blog/[slug].vue、forum/[slug].vue、forum/index.vue
+⚠️ 它还留下了三个 shell 重定向误创建的空文件：core/count()、core/delete().'、core/toJson()
+   （是 `artisan tinker --execute="…count()"` 这类命令被 shell 当成重定向造出来的）
+   —— 用户说先留着不动。**谁看到都不要提交它们。**
+```
+
+#### 一条协作纪律（本轮踩出来的，建议补进第 2 节）
+
+```
+提交消息与命令里**不要出现未转义的 () 、& 、< 、>** ——
+cmd 会把它们当成重定向/管道，轻则命令被截断、重则造出 core/count() 这种垃圾文件。
+我自己在提交消息里写 `<img onerror=…>` 就被截断过一次（那次没造成严重后果，纯属运气）。
 ```
 
 
