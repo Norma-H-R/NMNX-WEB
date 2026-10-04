@@ -15,7 +15,9 @@ use App\Modules\Content\Http\Controllers\PublicAnnouncementController;
 use App\Modules\Content\Http\Controllers\PublicMomentController;
 use App\Modules\Content\Http\Controllers\PublicPostController;
 use App\Modules\Forum\Http\Controllers\AdminForumController;
+use App\Modules\Forum\Http\Controllers\AdminModeratorApplicationController;
 use App\Modules\Forum\Http\Controllers\MemberForumController;
+use App\Modules\Forum\Http\Controllers\MemberModeratorApplicationController;
 use App\Modules\Forum\Http\Controllers\PublicForumController;
 use App\Modules\Member\Http\Controllers\AdminUserController;
 use App\Modules\Media\Http\Controllers\AdminFileController;
@@ -287,6 +289,18 @@ Route::prefix('v1')->group(function () {
             | 并把那一条还回来（排队凭证不该排两次）。
             */
             Route::post('/trial-applications', [MemberTrialApplicationController::class, 'store']);
+
+            /*
+            | 版主申请。
+            |
+            | 前端 `/forum/moderator` 有完整的申请表单，但此前是**假提交**
+            | （只置了个 sent = true）—— 用户填了一屏字，什么都不发生，
+            | 界面上还显示"已提交"。这是最伤人的一类假功能。
+            |
+            | ⚠️ 与资格申请**刻意不同**：这里**不做"重复提交返回旧的"** ——
+            |    被拒之后换个版块再申请是合理的；防刷靠后台看得到全部历史。
+            */
+            Route::post('/forum/moderator-applications', [MemberModeratorApplicationController::class, 'store']);
         });
 
     });
@@ -494,6 +508,19 @@ Route::prefix('v1')->group(function () {
 
             Route::delete('/media/accounts/{account}', [AdminMediaAccountController::class, 'destroy'])
                 ->middleware('permission:media.channel');
+
+            /*
+            | 版主申请（模块 11）—— **只有读**。
+            |
+            | 通过 / 拒绝刻意没做：通过会**真的给人挂上版块管理权限**，
+            | 属于发权限的高危动作，与"资格申请的通过"同一类，
+            | 按用户要求与安全那批一起做（独立权限点 + 二次确认 + 审计留痕）。
+            |
+            | 但现在至少运营**看得到申请内容并线下联系** ——
+            | 这比"看不见"好得多，也不用等安全那批。
+            */
+            Route::get('/moderator-applications', [AdminModeratorApplicationController::class, 'index'])
+                ->middleware('permission:forum.read');
 
             /*
             | 用户管理（统筹盘点缺口 #1 的**读**接口）。
