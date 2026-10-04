@@ -264,6 +264,15 @@ final class RbacSeeder extends Seeder
         [
             'title' => '系统',
             'items' => [
+                /*
+                 * ⚠️ 这个 key 是**给后台首页概览用的**（"看全站家底"）。
+                 *
+                 * 为什么不复用下面那几个：`system.admin` / `system.role` / `system.danger`
+                 * 全是**高危配置动作**（基线里只有 owner 有）。
+                 * 让"看一眼首页"要求那种权限，等于把整个后台首页对所有人关掉 ——
+                 * 而首页恰恰是每个管理员每天第一眼要看的东西。
+                 */
+                ['key' => 'system.read', 'label' => '查看概览', 'desc' => '看后台首页的家底与待办数字'],
                 ['key' => 'system.admin', 'label' => '管理员设置', 'desc' => '指定谁是管理员并分配权限'],
                 ['key' => 'system.role', 'label' => '身份权限', 'desc' => '配置每种身份的默认权限'],
                 ['key' => 'system.param', 'label' => '系统参数', 'desc' => '站点、授权、心跳等参数'],
@@ -315,6 +324,8 @@ final class RbacSeeder extends Seeder
                 'media.read',
                 'forum.read', 'forum.post.delete', 'forum.reply.delete', 'forum.report',
                 'audit.read',
+                // 后台首页概览（每个管理员都该能看自己的首页家底）
+                'system.read',
             ],
         ],
         [

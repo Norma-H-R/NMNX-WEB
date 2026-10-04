@@ -55,15 +55,15 @@ final class RbacRegistryTest extends TestCase
 
         $this->assertCount(14, $registry->catalog());
         /*
-         * 121 → **125**（2026-10-05）：新增了 4 个 `moment.*`（动态的后台读写）。
+         * 121 → **125**（加 4 个 `moment.*`）→ **126**（加 `system.read`，后台概览用）。
          *
          * ⚠️ **这两个数字是有意的契约，不要改成范围断言**（比如"大于 100"）——
          *    它守的是"权限字典没被悄悄改动"：多一个少一个都要在这里显式改一次，
          *    从而逼改动者想一下"新权限点的基线该给谁"。
-         *    （这条不是理论：本轮加 `moment.*` 时，正是这个断言先失败，
-         *      我才去把 admin 基线一并补上。）
+         *    （这条不是理论：本轮加 `moment.*` 与 `system.read` 时，
+         *      都是这个断言先失败，我才去把角色基线一并补上。）
          */
-        $this->assertCount(125, $registry->allKeys());
+        $this->assertCount(126, $registry->allKeys());
 
         // 抽查：这几个 key 是 admin 前端页面直接引用的，少一个页面就少一行
         foreach (['user.read', 'forum.post.delete', 'license.batch', 'system.danger'] as $key) {
@@ -99,10 +99,11 @@ final class RbacRegistryTest extends TestCase
     {
         $registry = app(PermissionRegistry::class);
 
-        // 19 → 21（`moment.read`、`moment.create`）→ 22（`media.read`，文件库）
+        // 19 → 21（moment.read/create）→ 22（media.read，文件库）→ 23（system.read，后台概览）
         // 其中动态的编辑与删除**故意不给** —— 改已发出去的动态、删动态比发一条更敏感；
         // 文件库也只给"看"：删文件登记的影响面比删一条内容大。
-        $this->assertCount(22, $registry->permissionsOfRole('admin'));
+        // 而后台概览的 system.read 是**每个管理员都该有**的（首页是每天第一眼看的东西）。
+        $this->assertCount(23, $registry->permissionsOfRole('admin'));
         $this->assertCount(16, $registry->permissionsOfRole('moderator'));
         $this->assertCount(4, $registry->permissionsOfRole('blogger'));
         $this->assertSame([], $registry->permissionsOfRole('member'));

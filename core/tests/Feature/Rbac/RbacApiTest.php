@@ -12,7 +12,7 @@ declare(strict_types=1);
  *
  * 覆盖的边界：
  *   - 鉴权：没带管理员令牌一律 401（这几条路由在 `auth:admin` 组里）
- *   - 读：目录 14 组 / **125** 个（2026-10-05 起含 4 个 `moment.*`）、角色 5 个 + 配色选项
+ *   - 读：目录 14 组 / **126** 个（含 4 个 `moment.*` 与 `system.read`）、角色 5 个 + 配色选项
  *   - 权限点：新增（含格式/重复/分组校验）、改名（**引用不需要同步**）、删除（级联清引用）
  *   - 角色：新增（key 后端生成）、改基线（全量替换 / 未知权限点拒绝 / owner 拒绝）、
  *           删除（先把人转成 member）
@@ -53,7 +53,7 @@ final class RbacApiTest extends ApiTestCase
         $this->assertApiError($this->getJson('/api/v1/admin/roles'), ErrorCode::SYS_UNAUTHENTICATED);
     }
 
-    /** 场景：目录接口吐出 14 组 / 125 个，且每条都带 id（前端编辑要用） */
+    /** 场景：目录接口吐出 14 组 / 126 个，且每条都带 id（前端编辑要用） */
     public function test_permission_index(): void
     {
         $response = $this->getJson('/api/v1/admin/permissions', $this->adminHeaders());
@@ -61,9 +61,10 @@ final class RbacApiTest extends ApiTestCase
         $this->assertApiOk($response);
 
         $this->assertCount(14, $response->json('data.groups'));
-        // 121 → 125：新增 4 个 moment.*（动态）。**这个数字是有意的契约**，
-        // 多一个少一个都要在这里显式改 —— 见 RbacRegistryTest 里的说明
-        $this->assertCount(125, $response->json('data.keys'));
+        // 121 → 125（4 个 moment.*）→ 126（system.read，后台概览）。
+        // **这个数字是有意的契约**，多一个少一个都要在这里显式改 ——
+        // 见 RbacRegistryTest 里的说明
+        $this->assertCount(126, $response->json('data.keys'));
 
         $first = $response->json('data.groups.0.items.0');
         $this->assertSame('user.read', $first['key']);
@@ -83,9 +84,9 @@ final class RbacApiTest extends ApiTestCase
         $roles = collect($response->json('data.roles'))->keyBy('key');
         $this->assertTrue($roles['owner']['grants_all']);
         // owner 隐含全部（数量恒等于权限点总数）
-        $this->assertCount(125, $roles['owner']['permissions']);
-        // admin：19 → 21（moment.read、moment.create）→ 22（media.read，文件库）
-        $this->assertCount(22, $roles['admin']['permissions']);
+        $this->assertCount(126, $roles['owner']['permissions']);
+        // admin：21（moment.*）→ 22（media.read）→ 23（system.read，后台概览）
+        $this->assertCount(23, $roles['admin']['permissions']);
     }
 
     /** 场景：新增权限点后**目录立刻能看到**（写完 flush 了缓存） */
@@ -104,11 +105,11 @@ final class RbacApiTest extends ApiTestCase
         $this->assertApiOk($response, ['permission.key' => 'media.alert', 'permission.custom' => true]);
         $this->assertDatabaseHas('permissions', ['key' => 'media.alert', 'is_builtin' => 0]);
 
-        // 关键断言：再读一次目录，必须**已经包含**它（没 flush 的话这里还是 125）
+        // 关键断言：再读一次目录，必须**已经包含**它（没 flush 的话这里还是 126）
         $catalog = $this->getJson('/api/v1/admin/permissions', $this->adminHeaders());
         $this->assertContains('media.alert', $catalog->json('data.keys'));
-        // 125 个内置 + 刚新增的这 1 个 = 126
-        $this->assertCount(126, $catalog->json('data.keys'));
+        // 126 个内置 + 刚新增的这 1 个 = 127
+        $this->assertCount(127, $catalog->json('data.keys'));
     }
 
     /** 场景：标识格式不对 / 重复 / 分组不存在，都被拒绝 */

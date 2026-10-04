@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Modules\Audit\Http\Controllers\AdminAuditController;
 use App\Modules\Auth\Http\Controllers\AdminAuthController;
 use App\Modules\Blog\Http\Controllers\AdminBlogController;
 use App\Modules\Blog\Http\Controllers\CommentController;
@@ -14,6 +15,7 @@ use App\Modules\Content\Http\Controllers\AdminMomentController;
 use App\Modules\Content\Http\Controllers\PublicAnnouncementController;
 use App\Modules\Content\Http\Controllers\PublicMomentController;
 use App\Modules\Content\Http\Controllers\PublicPostController;
+use App\Modules\Support\Http\Controllers\AdminOverviewController;
 use App\Modules\Forum\Http\Controllers\AdminForumController;
 use App\Modules\Forum\Http\Controllers\AdminModeratorApplicationController;
 use App\Modules\Forum\Http\Controllers\MemberForumController;
@@ -553,6 +555,33 @@ Route::prefix('v1')->group(function () {
             */
             Route::get('/moderator-applications', [AdminModeratorApplicationController::class, 'index'])
                 ->middleware('permission:forum.read');
+
+            /*
+            | 审计日志（模块 05）—— 后台审计页此前是**整页死数据**。
+            |
+            | ⚠️ **只有读**（没有 update / delete）：审计记录写入后不该被改、也不该被删，
+            |    那是它的全部意义 —— 一个能被管理员删掉的审计日志，
+            |    在追责时是没有证明力的。
+            |
+            | 出参里的 `today` 就是用户要的"沉默提醒"那行字的数据来源：
+            | "今天有 N 处修改、M 处删除"。它**不受任何筛选影响** ——
+            | 切了筛选就变的话它就不是"今天的总况"了。
+            */
+            Route::get('/audit-logs', [AdminAuditController::class, 'index'])
+                ->middleware('permission:audit.read');
+
+            /*
+            | 后台首页概览（横跨各模块的统计）。
+            |
+            | 放在 admin 组的最前面**没有实际意义**（路由顺序不影响匹配，
+            | 路径是固定的），但读起来像"首页第一件事"，就这么排了。
+            |
+            | 权限用 `system.read`（新加的一个低门槛 key）——
+            | 不能复用 `system.admin` 那些，它们全是只有 owner 有的高危动作，
+            | 让"看一眼首页"要求那种权限会把首页对所有人关掉。
+            */
+            Route::get('/overview', [AdminOverviewController::class, 'index'])
+                ->middleware('permission:system.read');
 
             /*
             | 用户管理（统筹盘点缺口 #1 的**读**接口）。
