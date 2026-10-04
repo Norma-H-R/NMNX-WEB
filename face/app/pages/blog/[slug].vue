@@ -1,43 +1,54 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { marked } from 'marked'
-import { fetchAuthor, fetchBlog, fetchBlogs, type Blog, type BlogAttachment } from '~/composables/useBlog'
+import { fetchAuthor, fetchPublicBlog, fetchPublicBlogs, type Blog, type BlogAttachment } from '~/composables/useBlog'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
  * 博客详情（/blog/{slug}）—— 正文 + 附件 + 互动 + 评论区。
  *
- * ⚠️ **XSS**：这里用 `v-html` 吃 `marked` 的输出，**只对可信内容成立**。
- *    博客正文将来是用户写的 UGC —— 按文档（10-blog.md 的「XSS 底线」），
- *    正式环境必须**服务端渲染 + 白名单过滤**，前端只展示后端给的 `body_html`，
- *    绝不自己拿 `marked` 去渲染用户输入。现在这么写是因为跑的是本地假数据。
+ * **数据来自数据库**（`/api/v1/public/blogs/{slug}`）。
+ *
+ * ⚠️ 这一版**把 `marked` 去掉了** —— 原来是在前端解析 Markdown 再 `v-html`，
+ *    旧注释自己就写着"只对可信内容成立，正式环境必须服务端渲染 + 白名单过滤"。
+ *    博客正文是**用户写的 UGC**，所以那个"将来"就是现在：
+ *    改为吃后端渲染并过滤过的 `bodyHtml`（`Support\Markdown`，`html_input=strip`）。
+ *    此处 `v-html` 因此是安全的 —— **别把这个写法抄到吃用户输入的地方**
+ *    （`security.md` 的 P0-2 就是评论那里抄错了）。
+ *
+ * ⚠️ 左侧作者卡用的 `fetchAuthor` **仍是假数据**（作者接口还没接），见 coordination.md。
  */
 
 const route = useRoute()
 const slug = computed(() => String(route.params.slug))
-const blog = computed(() => fetchBlog(slug.value))
 
-/** 服务端渲染好之后，这里换成一字不改地用后端的 body_html */
-const html = computed(() => {
-  const b = blog.value
-  if (!b) return ''
+const { data: blog } = await useAsyncData(
+  () => `blog:${slug.value}`,
+  () => fetchPublicBlog(slug.value),
+)
 
-  return marked.parse(b.body, { async: false }) as string
-})
+const { data: allBlogs } = await useAsyncData('blog:list', () => fetchPublicBlogs())
 
-/** 作者的公开资料 —— 左侧那张悬浮卡 */
+/** 正文：后端渲染好的 HTML（**不再自己 `marked.parse`** —— 那是一条 XSS 路子） */
+const html = computed(() => blog.value?.bodyHtml ?? '')
+
+/** 作者的公开资料 —— 左侧那张悬浮卡（**仍是前端造的**，作者接口未接真数据） */
 const author = computed(() => {
   const b = blog.value
 
   return b ? fetchAuthor(b.author.id) : null
 })
 
-/** 相关推荐：同 tag 的前 3 篇（正式环境走 /blogs/{slug}/related） */
+/**
+ * 相关推荐：同 tag 的前 3 篇。
+ *
+ * 从**真数据**里本地筛（用的就是列表接口拿回来的那批）——
+ * 后端另有 `/blogs/{slug}/related`，等列表页要分页时再换，现在本地筛省一次请求。
+ */
 const related = computed(() => {
   const b = blog.value
   if (!b) return []
 
-  return fetchBlogs()
+  return (allBlogs.value ?? [])
     .filter((x) => x.id !== b.id && x.tags.some((t) => b.tags.includes(t)))
     .slice(0, 3)
 })

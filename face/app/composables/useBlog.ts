@@ -1,5 +1,12 @@
 /**
- * 博客数据层 —— **当前整层都是假数据**，接口一落地就替换函数体。
+ * 博客数据层 —— **一半真、一半假**（过渡状态）
+ *
+ * 已经接真数据的（走 core 的公开接口，文件末尾那一段）：
+ *   fetchPublicBlogs()      ← GET /api/v1/public/blogs        公共列表页 /blog 已切换
+ *   fetchPublicBlog(slug)   ← GET /api/v1/public/blogs/{slug} 详情页 /blog/{slug} 已切换
+ *
+ * **仍是假数据**的（文件上半部分那些 `fetchXxx`，读本地 `seeded()` 造的）：
+ *   我的博客（含草稿）、作者主页、评论树 —— 见 `core/docs/coordination.md` 的待办。
  *
  * 规格见 `core/docs/modules/10-blog.md`（v0.4.0）。这里导出的每个函数都对应那儿的一个接口：
  *
@@ -19,6 +26,7 @@
 // 评论是**独立系统**（见 10-blog.md 决策 9），这里只引用它的计数，
 // 不自己造评论 —— 否则列表页显示的条数会和详情页的评论树对不上。
 import { countComments } from '~/composables/useComments'
+import { apiRequest } from '~/composables/useApi'
 
 // ---------------------------------------------------------------------------
 // 确定性伪随机（mulberry32）
@@ -86,6 +94,14 @@ export interface Blog {
   status: 'draft' | 'published'
   publishedAt: string
   updatedAt: string
+  /**
+   * 服务端渲染好的正文 HTML（**只有详情接口给**）。
+   *
+   * 公开接口刻意**不给 `body_md`**（Markdown 源是作者的东西，公众不需要），
+   * 所以详情页要展示正文时只能吃这个字段 —— 也**必须**吃它：
+   * 前端自己 `marked.parse()` 等于绕过后端那道 XSS 过滤。
+   */
+  bodyHtml?: string
 }
 
 export interface CommentStats {
@@ -573,4 +589,105 @@ export function fetchAuthor(id: number): AuthorProfile | null {
 /** ← GET /api/v1/public/authors/{id}/blogs */
 export function fetchAuthorBlogs(id: number): Blog[] {
   return fetchBlogs().filter((b) => b.author.id === id && b.status === 'published')
+}
+
+// ---------------------------------------------------------------------------
+// 真数据：走 core 的公开接口（**公共列表页与详情页已切到这里**）
+// ---------------------------------------------------------------------------
+
+/*
+ * ⚠️ 本文件现在是**两套并存**：上面那些 `fetchXxx` 仍读本地 `seeded()` 造的数据。
+ *    这是**有意的过渡状态，不是设计** —— 公共列表 `/blog` 与详情 `/blog/{slug}`
+ *    已经切到下面这两条真接口，其余页面（我的博客 / 作者主页）**仍是假数据**。
+ *
+ *    为什么不一次全切：改一条数据层要连带改它**所有**调用页，
+ *    一次动五个页面、其中两个还带评论区，风险比"先切两个看效果"大得多。
+ *    剩余页面的改法与本文件完全一致（删 `seeded()`、打接口、**在数据层映射字段**）。
+ *
+ * 为什么字段映射放在**数据层**而不是改页面：
+ *   页面模板用的是 camelCase（`publishedAt` / `mine.liked`），后端是 snake_case。
+ *   改数据层只动这一个文件；改模板要动五个人家写好的页面 —— 前者的破坏面小得多。
+ */
+
+/** 后端 `/public/blogs` 返回的单条结构（snake_case） */
+interface ApiBlog {
+  id: number
+  slug: string
+  title: string
+  excerpt: string
+  cover: string | null
+  author: { id: number, name: string } | null
+  tags: string[]
+  stats: { like: number, favorite: number, block: number, view: number, comment: number }
+  /** ⚠️ **未登录时后端给 `null`**（不是对象） */
+  mine: { liked: boolean, favorited: boolean, blocked: boolean } | null
+  status: 'draft' | 'published'
+  published_at: string | null
+  updated_at: string | null
+  body_html?: string
+  atts?: { id: string, kind: string, url: string, name: string, size: number }[]
+}
+
+/**
+ * 后端结构 → 前端结构。
+ *
+ * 边界/注意：
+ *   **`mine` 为 null 时必须补默认值** —— 模板直接读 `b.mine.liked`，
+ *   不补的话游客一进列表页就报错（后端对未登录刻意返回 null，
+ *   因为"你没登录"和"你没点过赞"是两件事，不该混）。
+ *
+ * @param item 后端返回的博客
+ * @returns 前端使用的博客结构
+ */
+function toBlog(item: ApiBlog): Blog {
+  return {
+    id: item.id,
+    slug: item.slug,
+    title: item.title,
+    excerpt: item.excerpt,
+    // 公开接口不给 Markdown 源（那是作者的东西）—— 展示走 `bodyHtml`
+    body: '',
+    cover: item.cover,
+    author: { id: item.author?.id ?? 0, name: item.author?.name ?? '' },
+    tags: item.tags ?? [],
+    stats: item.stats ?? { like: 0, favorite: 0, block: 0, view: 0, comment: 0 },
+    mine: item.mine ?? { liked: false, favorited: false, blocked: false },
+    atts: (item.atts ?? []) as BlogAttachment[],
+    status: item.status,
+    publishedAt: item.published_at ?? '',
+    updatedAt: item.updated_at ?? '',
+    bodyHtml: item.body_html ?? '',
+  }
+}
+
+/**
+ * 公共博客列表（**只出已发布**）。
+ *
+ * 边界/注意：
+ *   后端支持分页与 `sort`，但官网列表页现在是"一次拿回来 + 本地排序"，
+ *   所以这里只返回数组（不暴露 total）。要加分页时改这一处即可。
+ *
+ * @returns 博客数组
+ * @throws ApiError 后端不可用或返回非 2xx
+ */
+export async function fetchPublicBlogs(): Promise<Blog[]> {
+  const data = await apiRequest<{ items: ApiBlog[] }>('/api/v1/public/blogs?per_page=50')
+
+  return (data.items ?? []).map(toBlog)
+}
+
+/**
+ * 公共博客详情（带**服务端渲染好的** `bodyHtml`）。
+ *
+ * 边界/注意：
+ *   草稿与已下架返回 **404**（后端刻意不区分"不存在"与"你看不到"）。
+ *
+ * @param slug 博客标识
+ * @returns 博客（含 `bodyHtml`）
+ * @throws ApiError 不存在 / 未发布 / 后端不可用
+ */
+export async function fetchPublicBlog(slug: string): Promise<Blog> {
+  const data = await apiRequest<ApiBlog>(`/api/v1/public/blogs/${encodeURIComponent(slug)}`)
+
+  return toBlog(data)
 }

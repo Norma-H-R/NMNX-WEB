@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { fetchBlogs, type Blog } from '~/composables/useBlog'
+import { fetchPublicBlogs, type Blog } from '~/composables/useBlog'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
@@ -9,10 +9,15 @@ import { goWithVeil } from '~/composables/usePageLink'
  * 卡片上**就地**能点赞 / 收藏 / 拉黑（用户要的"短暂地看"），不用点进详情。
  * 点击标题才进详情页，走闸门过渡。
  *
- * 数据来自 useBlog 的假数据；接口好了换那一层就行，这个文件不用动。
+ * **数据来自数据库**（`/api/v1/public/blogs`），不再是本地假数据。
+ * 用 `useAsyncData`：服务端预取 + 把结果带给客户端，hydration 不会二次请求、也不会不一致。
+ *
+ * ⚠️ 就地互动（`react()`）目前仍是**本地乐观更新**（刷新即丢）——
+ *    真实互动要打 `POST /member/blogs/{id}/reactions`，且失败要回滚，属未完成的待办。
  */
+const { data, error, pending } = await useAsyncData('blog:list', () => fetchPublicBlogs())
 
-const blogs = ref<Blog[]>(fetchBlogs())
+const blogs = computed<Blog[]>(() => data.value ?? [])
 
 /** 排序：最新 / 最热 */
 const sort = ref<'new' | 'hot'>('new')
