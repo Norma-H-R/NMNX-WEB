@@ -26,6 +26,8 @@ use App\Modules\Media\Http\Controllers\MemberUploadController;
 use App\Modules\Product\Http\Controllers\AdminTrialApplicationController;
 use App\Modules\Product\Http\Controllers\MemberTrialApplicationController;
 use App\Modules\Member\Http\Controllers\MemberAuthController;
+use App\Modules\Member\Http\Controllers\MemberNotificationController;
+use App\Modules\Member\Http\Controllers\MemberProfileController;
 use App\Modules\Product\Http\Controllers\AdminProductGrantController;
 use App\Modules\Product\Http\Controllers\MemberProductController;
 use App\Modules\Product\Http\Controllers\AdminProductController;
@@ -301,6 +303,36 @@ Route::prefix('v1')->group(function () {
             |    被拒之后换个版块再申请是合理的；防刷靠后台看得到全部历史。
             */
             Route::post('/forum/moderator-applications', [MemberModeratorApplicationController::class, 'store']);
+
+            /*
+            | 我的通知（模块 07）—— 官网 /notices 那一栏"回复通知"。
+            |
+            | 此前那三条是**写死的**，因为"我收到的回复"是**用户维度**的数据
+            | （公告是公开数据所以能先接）。
+            |
+            | ⚠️ **只看自己的**：收件人从令牌取，不接受传入。
+            | ⚠️ 通知的**产生**（"有人回复了你的评论"那一刻写一条）**还没接** ——
+            |    那要跨越评论模块，规则（要不要给自己发、重复触发怎么办）
+            |    要和通知中心一起设计，见 MemberNotification 的类注释。
+            |    所以现在列表可能是空的：那是**诚实**的（确实没有通知）。
+            */
+            Route::get('/notifications', [MemberNotificationController::class, 'index']);
+            // ⚠️ read-all 必须放在 {id} 之前 —— 否则它会去匹配"id 为 read-all 的通知"
+            Route::post('/notifications/read-all', [MemberNotificationController::class, 'markAllRead']);
+            Route::post('/notifications/{id}/read', [MemberNotificationController::class, 'markRead'])
+                ->whereNumber('id');
+
+            /*
+            | 个人空间装修（模块 07）—— 顶图 / 头像 / 简介 / 主题色相。
+            |
+            | 此前存在 **localStorage**（换台机器就没了，别人也看不到）。
+            |
+            | ⚠️ 图片存的是**上传接口返回的 URL**，不是 data URL ——
+            |    base64 一条几十上百 KB，塞进数据库会让行变胖、
+            |    而列表页一次要查几十个用户。前端要改成"先上传拿 URL 再存"。
+            */
+            Route::get('/profile/decor', [MemberProfileController::class, 'show']);
+            Route::patch('/profile/decor', [MemberProfileController::class, 'update']);
         });
 
     });

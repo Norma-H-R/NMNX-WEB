@@ -1,5 +1,6 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { apiRequest } from '~/composables/useApi'
+import { useAccount } from '~/composables/useAccount'
 
 /**
  * 通知 / 公告。
@@ -182,48 +183,139 @@ const announcementsError = computed(() => (fetchError.value ? '公告读取失�
 // 回复通知（**仍是占位**）
 // ---------------------------------------------------------------------------
 
-/*
- * ⚠️ 回复类通知还是写死的。
+/**
+ * 回复类通知 —— **来自接口**（`GET /api/v1/member/notifications`）。
  *
- * 它需要的是**用户维度**的接口（"我收到的回复"），后端还没做 ——
- * 公告是公开数据所以能先接，回复不是。
- * 需求已记在 HANDOFF-face-wiring.md 的待办里。
+ * ⚠️ 这里此前是**写死的三条**。原因不是懒：它需要的是**用户维度**的接口
+ *    （"我收到的回复"），而公告是公开数据、所以能先接。
+ *    现在后端有了 `/member/notifications`，于是接上。
+ *
+ * ## 一个重要的事实：**现在多半是空的**
+ *
+ *   通知的**产生**（"有人回复了你的评论"那一刻写一条）**还没接** ——
+ *   那要跨越评论模块，规则（要不要给自己发、重复触发怎么办）要一起设计。
+ *   所以列表为空是**正常的、也是诚实的**（确实还没有通知），
+ *   不是"接口坏了"。等写入接上，它自然就满了。
+ *
+ * ## 与公告的两处不同
+ *
+ *   1. **要登录**：公告是公开的，通知不是。未登录时这里返回空数组
+ *      （不是报错 —— 未登录的人不该在页面上看到一个错误框）；
+ *   2. **惰性加载**：与公告同一个理由（模块顶层不能调 `useAsyncData`），
+ *      而且它还得等令牌就绪。
  */
-const replies = ref<Notice[]>([
-  {
-    id: 'rp-20261003-a',
+const replies = ref<Notice[]>([])
+const repliesReady = ref(false)
+
+/** 后端 `/member/notifications` 的原始形状（只列用得到的） */
+interface ApiNotification {
+  id: number
+  kind: string
+  target_type: string
+  target_id: number
+  title: string
+  excerpt: string
+  actor: { name: string, public_id: string | null } | null
+  read: boolean
+  created_at: string | null
+}
+
+/** 从 ISO 时间算一个"多久之前"的人话 */
+function humanTime(iso: string | null): string {
+  if (!iso) return ''
+
+  const then = new Date(iso).getTime()
+  if (Number.isNaN(then)) return ''
+
+  const minutes = Math.floor((Date.now() - then) / 60000)
+
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分钟前`
+
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `${days} 天前`
+
+  return iso.slice(0, 10)
+}
+
+/**
+ * 已拉过一次的令牌（换令牌要重拉 —— 换账号后不能还显示上一个人的通知）。
+ *
+ * ⚠️ 用"令牌"而不是布尔当哨兵：登出再登录另一个账号时，
+ *    布尔版的"已拉过"会让它**不重拉**，于是新账号看到旧账号的通知。
+ */
+let fetchedRepliesToken: string | null = null
+let fetchingReplies: Promise<void> | null = null
+
+/**
+ * 惰性拉一次"我收到的回复"（要登录）。
+ *
+ * 用法：
+ *   void ensureReplies(token)     // 由 useNotices() 内部调用
+ *
+ * 边界/注意：
+ *   1. **未登录不拉也不报错**（调用方已经判过）—— 列表保持空；
+ *   2. **失败不抛**（与公告一致）：通知拉不到不该让整个页面挂掉，
+ *      静默留空即可 —— 它本来多半就是空的（写入还没接，见上面的说明）；
+ *   3. 按**令牌**去重（见上面那个变量）。
+ *
+ * @param token 会员令牌
+ * @returns 无（结果写进 `replies`）
+ *
+ * @version 0.1.0
+ * @since 2026-10-05
+ */
+function ensureReplies(token: string): Promise<void> {
+  if (fetchedRepliesToken === token && fetchingReplies !== null) {
+    return fetchingReplies
+  }
+
+  fetchedRepliesToken = token
+
+  fetchingReplies = (async () => {
+    try {
+      const data = await apiRequest<{ items: ApiNotification[] }>(
+        '/api/v1/member/notifications?per_page=20',
+        { token },
+      )
+
+      replies.value = (data.items ?? []).map(toReply)
+      repliesReady.value = true
+    } catch {
+      // 拉不到就当没有（见边界第 2 条）
+      replies.value = []
+      repliesReady.value = true
+    }
+  })()
+
+  return fetchingReplies
+}
+
+/** 后端通知 → 本地 Notice */
+function toReply(item: ApiNotification): Notice {
+  const who = item.actor?.name ?? '某人'
+
+  /*
+   * `text` 是列表里那行小字（"论坛 · 星河 回复了你"）。
+   * 目标类型决定地点（论坛 / 博客），actor 决定是谁。
+   */
+  const place = item.target_type.startsWith('forum') ? '论坛' : '博客'
+
+  return {
+    id: String(item.id),
     kind: 'reply',
     audience: 'member',
-    title: '离线激活码换机器要走什么流程',
-    text: '论坛 · 星河 回复了你',
-    body: [
-      '星河：直接在新机器上激活就行，旧机器会自动降为未激活状态，不需要先解绑。',
-      '星河：不过如果旧机器还在跑实盘，建议先停掉再换，避免两边同时占着同一个席位。',
-    ],
-    time: '2 小时前',
-  },
-  {
-    id: 'rp-20261002-b',
-    kind: 'reply',
-    audience: 'member',
-    title: '点阵延迟 3ms 是怎么测出来的',
-    text: '博客 · 收到 1 条新评论',
-    body: [
-      '匿名用户：文里的 3ms 是端到端延迟还是只统计了渲染那一段？',
-      '你：端到端，从数据落库到点阵上出下一帧，采样方式是每 100ms 打一个包、连续打 10 分钟取 P95。',
-    ],
-    time: '昨天 21:40',
-  },
-  {
-    id: 'rp-20260930-c',
-    kind: 'reply',
-    audience: 'member',
-    title: '跟随端 2 台和 6 台的差距在哪里',
-    text: '论坛 · 有人引用了你的回复',
-    body: ['「…实测 2 台到 6 台的差异主要出现在同时开仓那一下，4 台以内基本看不出区别。」'],
-    time: '09-30 16:12',
-  },
-])
+    // 标题取**目标对象的标题**（后端现取）；目标被删时是空串 —— 前端显示"内容已删除"
+    title: item.title || '内容已删除',
+    text: `${place} · ${who} 回复了你`,
+    // 正文只在通知里兜了一句摘要（不是正文副本，见后端注释）
+    body: item.excerpt ? [`${who}：${item.excerpt}`] : [],
+    time: humanTime(item.created_at),
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 已读
@@ -355,6 +447,28 @@ export function useNotices() {
    * 幂等：第二次调用直接复用同一个 Promise，不会重复请求。
    */
   void ensureAnnouncements()
+
+  /*
+   * 回复通知：**要登录才拉**，而且令牌是异步恢复的，
+   * 所以这里 watch 一次登录态（而不是直接调）——
+   * 页面首次渲染时令牌多半还没从 localStorage 读出来。
+   */
+  const { logged, token } = useAccount()
+
+  if (logged.value && token.value !== null) {
+    void ensureReplies(token.value)
+  }
+
+  watch([logged, token], ([isLogged, tk]) => {
+    if (isLogged && tk !== null) {
+      void ensureReplies(tk)
+    } else if (!isLogged) {
+      // 登出后清空 —— 别人的通知不该留在界面上
+      replies.value = []
+      repliesReady.value = false
+      fetchedReplies = null
+    }
+  })
 
   return {
     // 数据
