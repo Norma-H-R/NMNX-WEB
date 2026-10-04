@@ -94,9 +94,20 @@ final class CommentService
 
         // "我赞过没"合成**一批**去查：顶层 + 全部子孙的 id。一棵热评树有几十条评论，
         // 在节点里逐条查就是几十次查询 —— 列表页一次要展示几十棵树，会直接把请求打爆
+        /*
+         * ⚠️ 这里**不能**用 `modelKeys()` —— 它是 **Eloquent 集合**才有的方法，
+         *    而 `loadDescendants()` 在"这个目标还没有评论"时返回的是**普通集合**。
+         *
+         * 后果（实测复现过）：**任何还没有评论的目标，评论接口都 500** ——
+         * 而表现只是"评论区空白"：接口返回空体、日志里也查不到
+         * （PHP 致命错误被 `display_errors=0` 吞了，不经 Laravel 异常处理器）。
+         * 论坛帖 1 有评论所以走运通过，博客 13 没有评论就直接 500。
+         *
+         * 用 `pluck('id')`：两种集合都支持，语义与 `modelKeys()` 等价（这里主键就是 id）。
+         */
         $ids = array_map(
             static fn ($id): int => (int) $id,
-            array_merge($tops->modelKeys(), $descendants->modelKeys()),
+            array_merge($tops->pluck('id')->all(), $descendants->pluck('id')->all()),
         );
 
         $mineMap = $viewer === null
