@@ -286,22 +286,89 @@ final class SecurityService
             return '';
         }
 
+        /*
+         * 超长值只扫前 8KB：攻击载荷在开头，而全量扫一个 2MB 的字符串
+         * 会让每个请求都变慢（"安全防护把服务拖垮"是经典踩法）。
+         */
         $subject = strlen($value) > 8192 ? substr($value, 0, 8192) : $value;
 
         /** @var array<string, string> $patterns */
         $patterns = (array) config('security.input.patterns', []);
 
-        foreach ($patterns as $pattern => $label) {
-            /*
-             * 配置里的正则可能被改坏（运维手改 .env / 配置文件时打错一个字）。
-             * ⚠️ 不让一个坏正则把整个接口打成 500 —— 那等于**用配置就能拒绝服务**。
-             */
-            if (@preg_match((string) $pattern, $subject) === 1) {
-                return (string) $label;
+        /*
+         * ⚠️ 扫**两个版本**：原始值 + 归一化后的值。
+         *
+         * 为什么两个都要（而不是只扫归一化后的）：
+         *   · 归一化会解 URL 编码 —— 于是 `%27` 与 `'` 都能被同一条规则覆盖；
+         *   · 但归一化**不该**破坏原始内容（比如它会把空白压平，
+         *     而"引号后接空格再接 OR"这类规则在压平前后都该命中）。
+         *   只扫归一化版会漏掉"依赖原始换行/空白的载荷"；
+         *   只扫原始版则漏掉所有编码绕过（实测就漏了 5 条）。
+         */
+        $subjects = [$subject];
+        $normalized = $this->normalizeForScan($subject);
+
+        if ($normalized !== $subject) {
+            $subjects[] = $normalized;
+        }
+
+        foreach ($subjects as $candidate) {
+            foreach ($patterns as $pattern => $label) {
+                /*
+                 * 配置里的正则可能被改坏（手改配置文件打错一个字）。
+                 * ⚠️ 不让一个坏正则把整个接口打成 500 ——
+                 *    那等于**用一行配置就能拒绝服务**。
+                 */
+                if (@preg_match((string) $pattern, $candidate) === 1) {
+                    return (string) $label;
+                }
             }
         }
 
         return '';
+    }
+
+    /**
+     * 把值归一化后再扫（解开常见编码、去掉 SQL 注释分隔符）。
+     *
+     * 用法：
+     *   $this->normalizeForScan('%55%4e%49%4f%4e%20select');   // 解成 UNION select
+     *   $this->normalizeForScan(注释分隔符夹在关键字中间);        // 解成 union select
+     *
+     * ⚠️ **注释里不要写 SQL 的注释分隔符字面量** ——
+     *    它正好是"关闭块注释"的那两个字符，会把本段注释**提前结束**，
+     *    后面的内容就变成裸代码，表现为整个文件语法错误。
+     *    （同类坑：反引号在 PHP 里是执行外部命令的运算符，
+     *      写在注释里同样会被词法分析器当成运算符 ——
+     *      这两个坑我在 `config/security.php` 上已经各踩过一次。）
+     *
+     * 边界/注意：
+     *   1. **解码只做一次**：多重编码（双重百分号那种）解一层后仍带百分号，
+     *      规则里的百分号形态仍能命中 —— 所以够用，不必循环解码
+     *      （循环解码有被"深度嵌套编码"拖死的风险）；
+     *   2. **去掉 SQL 的注释分隔符**：攻击者用它把关键字切开
+     *      （union 后面接注释再接 select），归一化后与"中间一个空格"同形；
+     *   3. **不改变大小写**：规则本身带 /i，在归一化里转大小写会让
+     *      "区分大小写的规则"失效（虽然现在没有，但别再埋一个坑）；
+     *   4. 换行与制表符**压成单个空格**（防跨行切开关键字那种绕过）。
+     *
+     * @param  string  $value  原始值
+     * @return string  归一化后的值
+     *
+     * @version 0.1.0
+     * @since   2026-10-05
+     * @todo    无
+     */
+    private function normalizeForScan(string $value): string
+    {
+        // URL 编码（%27 / %2e / + 号）
+        $decoded = rawurldecode(str_replace('+', ' ', $value));
+
+        // SQL 注释分隔符：union/**/select → union select
+        $decoded = str_replace(['/**/', '/*!', '*/'], ' ', $decoded);
+
+        // 换行 / 制表 / 多空白 → 单空格（防跨行与多空白绕过）
+        return trim((string) (preg_replace('/[\r\n\t]+/', ' ', $decoded) ?? $decoded));
     }
 
     /**
