@@ -15,6 +15,8 @@ use App\Modules\Forum\Http\Controllers\MemberForumController;
 use App\Modules\Forum\Http\Controllers\PublicForumController;
 use App\Modules\Member\Http\Controllers\AdminUserController;
 use App\Modules\Media\Http\Controllers\MemberUploadController;
+use App\Modules\Product\Http\Controllers\AdminTrialApplicationController;
+use App\Modules\Product\Http\Controllers\MemberTrialApplicationController;
 use App\Modules\Member\Http\Controllers\MemberAuthController;
 use App\Modules\Product\Http\Controllers\AdminProductGrantController;
 use App\Modules\Product\Http\Controllers\MemberProductController;
@@ -234,6 +236,18 @@ Route::prefix('v1')->group(function () {
             | 请求字段名固定 `file`，一次一个；返回 `{ id, kind, name, size, mime, url }`。
             */
             Route::post('/uploads', [MemberUploadController::class, 'store']);
+
+            /*
+            | 测试 / 观摩资格申请。
+            |
+            | 前端 `face/app/pages/apply.vue` 早就画好了（此前是假提交）。
+            | 页面明确要求"**必须先注册**"才看得到表 —— 没有账号的人提交上来，
+            | 运营连"他是谁"都不知道，处理不了。所以挂 `auth:member`。
+            |
+            | 同一个人已有待处理申请时不会重复落库，接口会回 `duplicated: true`
+            | 并把那一条还回来（排队凭证不该排两次）。
+            */
+            Route::post('/trial-applications', [MemberTrialApplicationController::class, 'store']);
         });
 
     });
@@ -345,6 +359,20 @@ Route::prefix('v1')->group(function () {
             */
             Route::get('/users', [AdminUserController::class, 'index'])->middleware('permission:user.read');
             Route::get('/users/{user}', [AdminUserController::class, 'show'])->middleware('permission:user.detail');
+
+            /*
+            | 资格申请（用户要的"试用申请在后台做好通知"）。
+            |
+            | 返回里的 `pending_count` **就是后台那个红点**，它恒等于"待处理申请数"
+            | （不受 status 筛选影响）—— 刻意不建 notifications 表：
+            | 能算出来的东西不存第二份，否则迟早漂成"红点 3、实际 5"。
+            |
+            | ⚠️ 通过 / 拒绝本轮**刻意没做**：那是会**发资格**的决定性动作，
+            |    比"改个昵称"重得多。按"安全统一设计"的要求，它与用户写接口一批做
+            |    （权限点、二次确认、审计留痕）。
+            */
+            Route::get('/trial-applications', [AdminTrialApplicationController::class, 'index'])
+                ->middleware('permission:product.read');
 
             /*
             | 博客管理（模块 10 R19）。
