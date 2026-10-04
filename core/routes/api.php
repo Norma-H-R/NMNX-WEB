@@ -193,6 +193,19 @@ Route::prefix('v1')->group(function () {
             */
             Route::get('/blogs', [MemberBlogController::class, 'index']);
             Route::get('/blogs/stats', [MemberBlogController::class, 'stats']);
+
+            /*
+            | ⚠️ 这条（"按 id 看自己的某一篇"）**必须放在 `/blogs/stats` 之后** ——
+            |    上面两行的注释早就点明了这件事：`stats` 是固定段，
+            |    若 `{blog}` 排在它前面，`/blogs/stats` 会被当成"id 为 stats 的博客"。
+            |    （Laravel 按注册顺序匹配，先命中先赢。）
+            |
+            | 它是**编辑回填的唯一来源**：列表接口刻意不带 `body_md`，
+            | 没有这条的话编辑器只能空白打开，用户一保存就把正文清空 —— 丢数据。
+            | 前端调用点：`face/app/components/BlogEditor.vue`。
+            */
+            Route::get('/blogs/{blog}', [MemberBlogController::class, 'show']);
+
             Route::post('/blogs', [MemberBlogController::class, 'store']);
             Route::put('/blogs/{blog}', [MemberBlogController::class, 'update']);
             Route::delete('/blogs/{blog}', [MemberBlogController::class, 'destroy']);

@@ -439,6 +439,35 @@ final class BlogService
     }
 
     /**
+     * 取"我的某一篇"——**判完归属再把对象还给你**。
+     *
+     * 用法：
+     *   $blog = $blogService->findMine($user, $blog);   // 不是我的就抛 404
+     *
+     * 为什么要有这个方法（而不是让控制器直接调 `assertOwner`）：
+     *   `assertOwner` 是**私有**的，控制器调它会致命错误。
+     *   而"归属校验"这条规则必须**只有一处实现** —— 否则 update / delete / show
+     *   各写一遍"比一下 user_id"，将来必然有一处被改漏（这正是 P1-1 那类问题的来源）。
+     *   所以这里给出一个"判完返回对象"的公开入口，控制器拿到的对象一定是自己的。
+     *
+     * @param  User  $user  当前登录会员
+     * @param  Blog  $blog  目标博客
+     * @return Blog  同一个对象（校验通过后原样返回）
+     *
+     * @throws \App\Modules\Support\Exceptions\ApiException  不是作者（404，不区分"不存在"）
+     *
+     * @version 0.1.0
+     * @since   2026-10-05
+     * @todo    无
+     */
+    public function findMine(User $user, Blog $blog): Blog
+    {
+        $this->assertOwner($user, $blog);
+
+        return $blog;
+    }
+
+    /**
      * 校验发布前置条件。
      *
      * 用法：
@@ -696,14 +725,15 @@ final class BlogService
      *
      * @param  Blog  $blog  博客
      * @param  array<string, bool>|null  $mine  当前访问者对这篇的互动状态（未登录传 null）
-     * @param  bool  $withBody  是否带 `body_html`（详情才需要）
+     * @param  bool  $withBody  是否带 `body_html`（**给"看"的**：详情页要渲染）
+     * @param  bool  $withSource  是否带 `body_md`（**给"改"的**：只有编辑器回填需要）
      * @return array<string, mixed>  出参
      *
-     * @version 0.1.0
+     * @version 0.1.1
      * @since   2026-10-04
      * @todo    无
      */
-    public function toPayload(Blog $blog, ?array $mine = null, bool $withBody = false): array
+    public function toPayload(Blog $blog, ?array $mine = null, bool $withBody = false, bool $withSource = false): array
     {
         $author = $blog->relationLoaded('author') ? $blog->author : null;
 
@@ -741,6 +771,22 @@ final class BlogService
 
         if ($withBody) {
             $payload['body_html'] = (string) $blog->body_html;
+        }
+
+        /*
+         * ⚠️ **Markdown 源只在"编辑回填"这一种场景给**（与 `body_html` 是两件事）。
+         *
+         * 以前没有这个参数，于是**编辑页拿不到 `body_md`** ——
+         * 编辑器只能空白打开，用户一保存就把正文清空。这不是显示问题，是丢数据。
+         * （文章模块那边早就为此补过 `GET /admin/posts/{id}`，博客这边同样的坑一直没堵。）
+         *
+         * 为什么不并进 `withBody`：两者的**受众与时机不同** ——
+         *   `body_html` 给"看"（详情页要渲染），`body_md` 给"改"（只有编辑器要）。
+         *   合成一个开关，就意味着"任何要显示正文的地方都顺便吐出 Markdown 源"，
+         *   而 Markdown 源是作者的东西，公开接口**刻意不给**。
+         */
+        if ($withSource) {
+            $payload['body_md'] = (string) $blog->body_md;
         }
 
         return $payload;

@@ -644,6 +644,8 @@ interface ApiBlog {
   published_at: string | null
   updated_at: string | null
   body_html?: string
+  /** ⚠️ 只有 `GET /member/blogs/{id}` 会给（编辑回填用）；公开与列表接口都没有 */
+  body_md?: string
   atts?: { id: string, kind: string, url: string, name: string, size: number }[]
 }
 
@@ -664,8 +666,15 @@ function toBlog(item: ApiBlog): Blog {
     slug: item.slug,
     title: item.title,
     excerpt: item.excerpt,
-    // 公开接口不给 Markdown 源（那是作者的东西）—— 展示走 `bodyHtml`
-    body: '',
+    /*
+     * Markdown 源。
+     *
+     * ⚠️ **只有"取我自己某一篇"的接口会给**（`GET /member/blogs/{id}`）——
+     *    公开接口与列表接口刻意都不给（源是作者的东西；列表要省流量）。
+     *    所以这里取 `body_md`，取不到就是空串：详情页展示走 `bodyHtml`，
+     *    而**编辑器必须用这里**（拿 HTML 当源再渲染一次，正文会烂）。
+     */
+    body: item.body_md ?? '',
     cover: item.cover,
     author: { id: item.author?.id ?? 0, name: item.author?.name ?? '' },
     tags: item.tags ?? [],
@@ -822,4 +831,124 @@ export async function reactToBlog(
     method: 'DELETE',
     token,
   })
+}
+
+// ---------------------------------------------------------------------------
+// 投稿：新建 / 编辑（要登录）
+// ---------------------------------------------------------------------------
+
+/** 提交给后端的博客字段（**字段名与 core 的 BlogRequest 逐字对齐**） */
+export interface BlogDraft {
+  title?: string
+  /** Markdown 源。**这是唯一真实来源**，不要用渲染后的 HTML 回填（会把结构弄丢） */
+  body_md?: string
+  excerpt?: string
+  /**
+   * 封面地址。
+   *
+   * ⚠️ 后端这一列叫 **`cover_url`**（不是 `upload_id`）——
+   *    它要的是**可访问地址**，所以直接把上传接口返回的 `url` 传过来即可。
+   */
+  cover_url?: string | null
+  tags?: string[]
+  status?: 'draft' | 'published'
+  allow_reference?: boolean
+  /**
+   * 附件。
+   *
+   * ⚠️ 形状是 `{ kind, url, name, size, mime }` —— 与上传接口
+   *    （`POST /member/uploads` 返回 `{ id, kind, name, size, mime, url }`）
+   *    **几乎完全吻合**，所以拿到上传结果后**去掉 `id` 直接传**就行，不用逐个字段搬。
+   */
+  attachments?: { kind: string, url: string, name: string, size: number, mime?: string }[]
+}
+
+/**
+ * 新建博客（投稿）。
+ *
+ * 用法：
+ *   const blog = await createBlog({ title: '…', body_md: '…', status: 'published' }, token)
+ *
+ * 边界/注意：
+ *   1. **`slug` 不在可提交字段里** —— 后端从标题生成（它那边有拼音库）。
+ *      前端那个"中文标题拼 slug"只是给个预览，**不要传上来**（传了也会被忽略，
+ *      但写在请求里会让人以为它生效）。
+ *   2. `status` 只允许 `draft` / `published`（没有 hidden —— 下架是后台的事）。
+ *   3. 列表/详情的对外类型里**没有 `body_md` 的回填来源**（公开接口刻意不给），
+ *      所以**编辑时必须走 `/member/blogs` 那批接口**才能拿到 Markdown 源。
+ *
+ * @param draft 要提交的字段
+ * @param token 会员令牌
+ * @returns 服务端创建好的博客（对外结构）
+ * @throws ApiError 未登录 / 校验失败（422）
+ *
+ * @version 0.1.0
+ * @since 2026-10-05
+ */
+export async function createBlog(draft: BlogDraft, token: string): Promise<Blog> {
+  const data = await apiRequest<{ blog: ApiBlog }>('/api/v1/member/blogs', {
+    method: 'POST',
+    token,
+    body: draft,
+  })
+
+  return toBlog(data.blog)
+}
+
+/**
+ * 修改博客。
+ *
+ * 边界/注意：
+ *   1. **只提交改动过的字段**（后端按"请求里出现的键"做部分更新）——
+ *      不传的字段不会被清空。所以调用方可以只传 `{ title: '新标题' }`。
+ *   2. ⚠️ **绝不能把 `body_html` 当 `body_md` 传回去** ——
+ *      把渲染后的 HTML 当 Markdown 源，再渲染一次会出各种转义问题（正文会烂）。
+ *      编辑回填必须用 `/member/blogs` 给的 `body_md` 原文。
+ *
+ * @param id 博客 id
+ * @param draft 要改的字段（可只传一部分）
+ * @param token 会员令牌
+ * @returns 更新后的博客
+ * @throws ApiError 未登录 / 不是作者 / 校验失败
+ *
+ * @version 0.1.0
+ * @since 2026-10-05
+ */
+export async function updateBlog(id: number, draft: BlogDraft, token: string): Promise<Blog> {
+  const data = await apiRequest<{ blog: ApiBlog }>(`/api/v1/member/blogs/${id}`, {
+    method: 'PUT',
+    token,
+    body: draft,
+  })
+
+  return toBlog(data.blog)
+}
+
+/**
+ * 取**我自己**的某一篇（含 `body_md`）—— **编辑回填的唯一来源**。
+ *
+ * 用法：
+ *   const blog = await fetchMyBlog(id, token)   // → body_md 是 Markdown 原文
+ *
+ * ⚠️ **为什么不能用公开详情接口代替**：
+ *    `GET /public/blogs/{slug}` **刻意不给 `body_md`**（Markdown 源是作者的东西，
+ *    公开接口没理由吐出来）。而编辑器要的正是源 —— 拿 `body_html` 当源去回填，
+ *    再渲染一次会出各种转义问题，正文会烂。
+ *    这个接口（`GET /member/blogs/{id}`）是为"编辑回填"专门补的。
+ *
+ * 边界/注意：
+ *   不是自己的博客会 **404**（不是 403 —— 刻意不泄漏"有这么一篇"）。
+ *
+ * @param id 博客 id
+ * @param token 会员令牌
+ * @returns 我的博客（含 `body_md` 与 `body_html`）
+ * @throws ApiError 未登录 / 不是作者（404）
+ *
+ * @version 0.1.0
+ * @since 2026-10-05
+ */
+export async function fetchMyBlog(id: number, token: string): Promise<Blog> {
+  const data = await apiRequest<{ blog: ApiBlog }>(`/api/v1/member/blogs/${id}`, { token })
+
+  return toBlog(data.blog)
 }

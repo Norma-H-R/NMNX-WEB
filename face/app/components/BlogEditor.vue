@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { marked } from 'marked'
-import type { Blog } from '~/composables/useBlog'
+import {
+  createBlog,
+  updateBlog,
+  type Blog,
+  type BlogDraft,
+} from '~/composables/useBlog'
+import { useAccount } from '~/composables/useAccount'
+import { ApiError, apiRequest } from '~/composables/useApi'
 
 /**
  * 博客编辑器 —— 新建与编辑共用。
@@ -54,11 +61,37 @@ const props = defineProps<{
 const title = ref(props.blog?.title ?? '')
 const slug = ref(props.blog?.slug ?? '')
 const tags = ref((props.blog?.tags ?? []).join(', '))
-const body = ref(props.blog?.body ?? DEFAULT_BODY)
-const cover = ref<string | null>(props.blog?.cover ?? null)
+/**
+ * 正文 —— **Markdown 源**。
+ *
+ * ⚠️ 初值必须来自 `props.blog.body`，而它只有 `GET /member/blogs/{id}`
+ *    会给（编辑页负责取）。用 `bodyHtml` 回填会烂：那是渲染后的 HTML，
+ *    再当 Markdown 渲染一次，缩进、转义、代码围栏全乱。
+ */
+const body = ref(props.blog?.body || DEFAULT_BODY)
+
+/**
+ * 封面**地址**（不是文件）。
+ *
+ * ⚠️ 后端那一列叫 `cover_url`，要的是**可访问地址** ——
+ *    所以上传成功后把接口返回的 `url` 存进来，而不是本地 blob 预览地址。
+ *    以前这里用的是 `URL.createObjectURL(file)`（blob: 开头），
+ *    那个地址**服务器根本访问不到**，存进去等于封了一个坏链接。
+ */
+const coverUrl = ref<string | null>(props.blog?.cover ?? null)
 
 const preview = ref(false)
 const slugTouched = ref(!!props.blog)
+
+/** 登录态与令牌：投稿要登录 */
+const { token } = useAccount()
+
+/** 保存结果 / 失败原因（显示在底部按钮旁边） */
+const error = ref('')
+const savedAt = ref('')
+
+/** 封面上传中（上传有往返，期间把按钮禁掉） */
+const uploading = ref(false)
 
 /** 中文标题这里只能生成个占位：正式是**后端**用拼音库转（overtrue/pinyin） */
 watch(title, (v) => {
@@ -82,29 +115,110 @@ const tagList = computed(() =>
     .slice(0, 5),
 )
 
-function onCover(e: Event) {
-  const file = (e.target as HTMLInputElement).files?.[0]
+/**
+ * 选封面 → **真上传**，拿到可访问地址。
+ *
+ * 为什么不能只做本地预览（以前那样）：
+ *   `URL.createObjectURL()` 给的是 `blob:` 地址，**只有当前这个浏览器会话认得** ——
+ *   存进数据库之后，别人打开这篇博客看到的是一个坏图，而且刷新就失效。
+ *   所以必须先把文件传到服务端（本地盘或对象存储，由后端配置决定），
+ *   拿回真正的 URL 再随正文提交。
+ */
+async function onCover(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
   if (!file) return
 
-  // 本地预览用；真上传要走 POST /api/v1/member/uploads
-  cover.value = URL.createObjectURL(file)
-}
+  if (token.value === null) {
+    error.value = '登录后才能上传封面。'
 
-function submit(kind: 'draft' | 'publish') {
-  if (!title.value.trim() || !body.value.trim()) return
-
-  // 假保存：把状态写进 localStorage，好确认交互走通。
-  // 正式环境是 POST/PUT /api/v1/member/blogs，封面服务端校验（决策 8）
-  try {
-    localStorage.setItem(
-      DRAFT_KEY,
-      JSON.stringify({ title: title.value, slug: slug.value, tags: tagList.value, status: kind }),
-    )
-  } catch {
-    // 存不进去就算了
+    return
   }
 
-  alert(kind === 'draft' ? '已存草稿（当前是假保存）' : '已发布（当前是假保存）')
+  uploading.value = true
+  error.value = ''
+
+  try {
+    const form = new FormData()
+    form.append('file', file)
+
+    const data = await apiRequest<{ upload: { url: string } }>('/api/v1/member/uploads', {
+      method: 'POST',
+      token: token.value,
+      body: form,
+    })
+
+    coverUrl.value = data.upload.url
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '封面上传失败，请重试。'
+  } finally {
+    uploading.value = false
+    // 清掉 input 的值，好让"选同一个文件"也能再触发一次 change
+    input.value = ''
+  }
+}
+
+/** 正在提交（防连点：不做的话连点两次会发出两篇） */
+const saving = ref(false)
+
+/**
+ * 提交（草稿 / 发布）—— **真的写库**。
+ *
+ * 边界/注意：
+ *   1. **`slug` 不上传**：它由后端从标题生成（那边有拼音库）。前端算出来那个
+ *      只是给人看的预览，写在请求里会让人误以为生效。
+ *   2. **封面传 `cover_url`**（不是 `upload_id`）—— 后端那一列要的是**可访问地址**，
+ *      所以上传接口返回的 `url` 直接放进来即可。
+ *   3. **附件形状 `{ kind, url, name, size, mime }`** 与上传接口返回的
+ *      `{ id, kind, name, size, mime, url }` 几乎一致 —— 去掉 `id` 即可，不用逐个搬字段。
+ *   4. 失败把后端 message 原样显示（"标题过长""封面必填"等），不拼笼统的"保存失败"。
+ */
+async function submit(kind: 'draft' | 'publish') {
+  if (!title.value.trim() || !body.value.trim() || saving.value) {
+    return
+  }
+
+  if (token.value === null) {
+    error.value = '登录后才能投稿。'
+
+    return
+  }
+
+  saving.value = true
+  error.value = ''
+
+  const draft: BlogDraft = {
+    title: title.value.trim(),
+    body_md: body.value,
+    tags: tagList.value,
+    status: kind === 'publish' ? 'published' : 'draft',
+    cover_url: coverUrl.value,
+  }
+
+  try {
+    const saved = props.blog
+      ? await updateBlog(props.blog.id, draft, token.value)
+      : await createBlog(draft, token.value)
+
+    // 用服务端返回的**真实 slug** 刷新本地（标题生成的结果只有它知道）
+    slug.value = saved.slug
+
+    // 存草稿留在编辑器上；发布则跳去详情页看结果
+    if (kind === 'publish') {
+      await navigateTo(`/blog/${saved.slug}`)
+    } else {
+      savedAt.value = `已存草稿（${new Date().toLocaleTimeString()}）`
+
+      // 转到编辑页：草稿也有 id 了，接着改就走 PUT 而不是再 POST 一篇
+      if (!props.blog) {
+        await navigateTo(`/blog/edit/${saved.id}`)
+      }
+    }
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '保存失败，请重试。'
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
@@ -133,13 +247,13 @@ function submit(kind: 'draft' | 'publish') {
     <!-- 封面：强制上传；没传就显示占位块 -->
     <div class="fld">
       <span class="fld__k">封面（必填，发布时校验）</span>
-      <div class="cover" :class="{ 'is-empty': !cover }">
-        <img v-if="cover" :src="cover" alt="" />
+      <div class="cover" :class="{ 'is-empty': !coverUrl }">
+        <img v-if="coverUrl" :src="coverUrl" alt="" />
         <span v-else class="ph" aria-hidden="true" />
 
         <label class="cover__pick">
           <input type="file" accept="image/*" hidden @change="onCover" />
-          <span>{{ cover ? '换一张' : '选择图片' }}</span>
+          <span>{{ uploading ? '上传中…' : (coverUrl ? '换一张' : '选择图片') }}</span>
         </label>
       </div>
     </div>
@@ -173,11 +287,27 @@ function submit(kind: 'draft' | 'publish') {
 
     <!-- 底部操作 -->
     <div class="ed__foot">
-      <span class="ed__tip">封面没传也能存草稿，但发布时会拦下来</span>
+      <!-- 提交结果都写在这一行：未登录、保存中、已存草稿、失败原因 -->
+      <span class="ed__tip">
+        <em v-if="error" class="ed__err">{{ error }}</em>
+        <template v-else-if="!token">登录后才能投稿</template>
+        <template v-else-if="saving">正在保存…</template>
+        <template v-else-if="savedAt">{{ savedAt }}</template>
+        <template v-else>封面没传也能存草稿，但发布时会拦下来</template>
+      </span>
 
       <div class="ed__acts">
-        <button type="button" class="btn btn--ghost" @click="submit('draft')">存草稿</button>
-        <button type="button" class="btn" @click="submit('publish')">发布</button>
+        <button
+          type="button"
+          class="btn btn--ghost"
+          :disabled="saving || !token"
+          @click="submit('draft')"
+        >
+          存草稿
+        </button>
+        <button type="button" class="btn" :disabled="saving || !token" @click="submit('publish')">
+          发布
+        </button>
       </div>
     </div>
   </div>
@@ -462,6 +592,12 @@ function submit(kind: 'draft' | 'publish') {
 .ed__acts {
   display: flex;
   gap: 10px;
+}
+
+/* 失败提示用告警色，和"封面没传也能存草稿"这种说明区分开 */
+.ed__err {
+  color: var(--gold);
+  font-style: normal;
 }
 
 @media (prefers-reduced-motion: reduce) {

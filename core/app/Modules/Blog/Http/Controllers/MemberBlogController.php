@@ -174,7 +174,59 @@ final class MemberBlogController
 
         $updated = $this->blogs->update($user, $blog, $request->toBlogData());
 
-        return ApiResponse::ok(['blog' => $this->blogs->toPayload($updated, withBody: true)]);
+        /*
+         * 保存后回吐 `body_md`：编辑器保存完通常还要接着改，
+         * 回吐源可以让它**直接就地更新本地状态**，不必再发一次单篇请求。
+         */
+        return ApiResponse::ok([
+            'blog' => $this->blogs->toPayload($updated, withBody: true, withSource: true),
+        ]);
+    }
+
+    /**
+     * 取自己的某一篇（**编辑回填专用**）。
+     *
+     * 用法：
+     *   GET /api/v1/member/blogs/6
+     *   200 → data: { blog: { …字段…, body_md: "…" } }
+     *
+     * 为什么**必须**有这条（与文章模块补 `GET /admin/posts/{id}` 是同一个原因）：
+     *   1. **列表接口刻意不带 `body_md`**（`listMine` 走的是列表出参，省流量）；
+     *   2. 而编辑器打开一篇已有博客时，**只能**从这里拿 Markdown 源；
+     *   3. 拿不到源 → 编辑器空白打开 → 用户一保存就**把正文清空**。
+     *      这不是显示问题，是**丢数据**。
+     *
+     * 边界/注意：
+     *   1. **只出自己那篇**：不是作者一律 404（不是 403 —— 不泄漏"有这么一篇"）。
+     *      归属判断走服务层的 `findMine()`，它与 update/delete **同一条规则**
+     *      （那两处用的是私有的 `assertOwner`）；控制器**不要**自己写一遍
+     *      "比一下 user_id" —— 规则散成两份，将来必有一处被改漏。
+     *      注：`assertOwner` 是**私有**方法，控制器直接调会致命错误，
+     *      所以服务层另给一个"判完再把对象还给你"的入口。
+     *   2. `body_md` 与 `body_html` 都给：编辑器要 Markdown 源，预览可以直接用渲染好的。
+     *
+     * @param  \Illuminate\Http\Request  $request  请求
+     * @param  \App\Modules\Blog\Models\Blog  $blog  路由模型绑定的博客
+     * @return \Illuminate\Http\JsonResponse  统一响应体
+     *
+     * @version 0.1.0
+     * @since   2026-10-05
+     * @todo    无
+     */
+    public function show(Request $request, Blog $blog): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user('member');
+
+        $mine = $this->blogs->findMine($user, $blog);
+
+        /*
+         * `withSource: true` 是本接口**存在的理由** —— 没有它这里只有一个 `body_html`，
+         * 而编辑器要的是 Markdown 源 `body_md`（拿 HTML 当源再渲染一次，正文会烂）。
+         */
+        return ApiResponse::ok([
+            'blog' => $this->blogs->toPayload($mine, withBody: true, withSource: true),
+        ]);
     }
 
     /**
