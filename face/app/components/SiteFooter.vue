@@ -30,8 +30,9 @@ const letters = [...MARK]
 // 那些页面目前是占位页，但链接是通的，不会 404。
 // 以后再添还没做的入口，可以只写 label 不给 href —— 会渲染成不可点的灰项 .ftr__soon。
 const dir = [
-  { label: '观摩领取', href: '#contact' },
-  { label: '测试领取', href: '#contact' },
+  // 原来这里是「观摩领取」和「测试领取」两项，用户要求合成一项，
+  // 落到一个**独立的申请页**上 —— 那页有张表，填完个人信息我们联系他发资格
+  { label: '测试资格申请领取', href: '/apply' },
   { label: '项目介绍', href: '#about' },
   { label: '产品介绍', href: '#capability' },
   { label: '问题反馈', href: '#contact' },

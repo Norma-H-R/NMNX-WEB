@@ -19,6 +19,8 @@ const products = computed(() => data.value ?? [])
 
 /** 状态标签的色调：稳定=青、测试=金、规划=灰 */
 const statusClass = (s: string) => `is-${s}`
+
+
 </script>
 
 <template>
@@ -79,6 +81,33 @@ const statusClass = (s: string) => `is-${s}`
       <p class="foot">
         想看某一块的细节？点进去，最上面是它的名字和版本号。
       </p>
+
+      <!--
+        测试资格入口 —— 放在产品列表**下方**（用户要求）。
+        逛完产品顺手就能申请，所以摆在这儿而不是塞进页头菜单。
+        整块是一个链接：够大、够显眼，也方便直接跳 /apply。
+      -->
+      <a id="apply" class="apply" href="/apply" @click="goWithVeil($event, '/apply')">
+        <!-- 背景光斑：让这块从深色页面上"亮"起来，不看文字也知道是个重点 -->
+        <span class="apply__glow" aria-hidden="true" />
+
+        <span class="apply__body">
+          <span class="apply__eyebrow">限时开放</span>
+
+          <span class="apply__title">
+            测试资格<em>申请领取</em>
+          </span>
+
+          <span class="apply__desc">
+            想自己跑一遍？填个表，两个工作日内我们联系你，确认后发放测试资格。
+          </span>
+        </span>
+
+        <span class="apply__cta">
+          <span class="apply__cta-t">去申请</span>
+          <span class="apply__arrow" aria-hidden="true">›</span>
+        </span>
+      </a>
     </div>
   </section>
 </template>
@@ -245,6 +274,138 @@ const statusClass = (s: string) => `is-${s}`
   margin-top: clamp(22px, 2.4vw, 30px);
   font-size: 12.5px;
   color: var(--muted);
+}
+
+/* ---------------------------- 测试资格入口 ---------------------------- */
+.apply {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 3vw, 40px);
+  margin-top: clamp(30px, 3.6vw, 46px);
+  padding: clamp(20px, 2.6vw, 32px) clamp(20px, 2.8vw, 36px);
+  border: 1px solid rgba(110, 231, 255, 0.32);
+  border-radius: 18px;
+  background: linear-gradient(120deg, rgba(110, 231, 255, 0.1), rgba(167, 139, 250, 0.08) 60%, transparent);
+  overflow: hidden;
+  transition: border-color 0.4s var(--ease), transform 0.4s var(--ease);
+}
+
+.apply:hover {
+  border-color: rgba(110, 231, 255, 0.62);
+  transform: translateY(-2px);
+}
+
+/* 右上角一团光：静态时也有存在感，悬停时更亮 */
+.apply__glow {
+  position: absolute;
+  top: -60%;
+  right: -10%;
+  width: 380px;
+  height: 380px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(110, 231, 255, 0.22), transparent 68%);
+  filter: blur(10px);
+  transition: opacity 0.5s var(--ease), transform 0.6s var(--ease);
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.apply:hover .apply__glow {
+  opacity: 1;
+  transform: scale(1.12);
+}
+
+.apply__body {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+}
+
+.apply__eyebrow {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.24em;
+  color: var(--cyan);
+}
+
+/* 字号给得比页内别处大一档 —— 用户要求"醒目一点，方便看到" */
+.apply__title {
+  font-size: clamp(22px, 3.4vw, 32px);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.apply__title em {
+  font-style: normal;
+  background: var(--grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.apply__desc {
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--text-dim);
+}
+
+.apply__cta {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 26px;
+  border-radius: 99px;
+  background: var(--grad);
+  color: #06070d;
+  font-size: 15px;
+  font-weight: 600;
+  transition: filter 0.3s var(--ease);
+}
+
+.apply:hover .apply__cta {
+  filter: brightness(1.08);
+}
+
+.apply__arrow {
+  font-size: 18px;
+  line-height: 1;
+  transition: transform 0.35s var(--ease);
+}
+
+.apply:hover .apply__arrow {
+  transform: translateX(4px);
+}
+
+@media (max-width: 720px) {
+  .apply {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 18px;
+  }
+
+  .apply__cta {
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apply,
+  .apply__glow,
+  .apply__cta,
+  .apply__arrow {
+    transition: none;
+  }
+
+  .apply:hover {
+    transform: none;
+  }
 }
 
 @media (max-width: 640px) {

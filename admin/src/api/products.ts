@@ -137,3 +137,104 @@ export async function updateProduct(id: number, draft: ProductDraft): Promise<Pr
 export async function deleteProduct(id: number): Promise<void> {
   await apiRequest(`/api/v1/admin/products/${id}`, { method: 'DELETE' })
 }
+
+// ── 产品试用资格（模块 14 的延伸，**不做侧栏菜单**，挂在产品里） ──────────
+
+/** 一条试用资格 */
+export interface ProductGrantItem {
+  id: number
+  status: 'active' | 'revoked'
+  /** admin 后台发放 / self 用户自己在官网领取 */
+  source: 'admin' | 'self'
+  /** 当前是否有效（**后端算好的**，不要用本机时间自己算） */
+  effective: boolean
+  /** 剩余天数：`null` = 永久有效，`0` = 已过期 */
+  remaining_days: number | null
+  note: string
+  granted_at: string | null
+  expires_at: string | null
+  revoked_at: string | null
+  user: { id: number, public_id: string | null, name: string } | null
+  product: { id: number, slug: string, name: string, version: string } | null
+}
+
+export interface ProductGrantListResult {
+  items: ProductGrantItem[]
+  page: number
+  perPage: number
+  total: number
+}
+
+/**
+ * 某个产品的资格列表。
+ *
+ * 边界/注意：
+ *   `effective=true` 是"只看现在有效的"——它在**后端**按 `status=active`
+ *   且（永不过期 或 还没到期）来筛。前端不要拉全量再自己过滤：
+ *   列表是分页的，前端过滤会把"这一页里有几条有效"当成"一共几条"。
+ */
+export async function fetchProductGrants(
+  productId: number,
+  query: { status?: string, effective?: boolean, page?: number } = {},
+): Promise<ProductGrantListResult> {
+  const search = new URLSearchParams()
+
+  if (query.status) search.set('status', query.status)
+  if (query.effective) search.set('effective', '1')
+  if (query.page && query.page > 1) search.set('page', String(query.page))
+
+  const qs = search.toString()
+  const { data, meta } = await apiRequestWithMeta<{ items: ProductGrantItem[] }>(
+    `/api/v1/admin/products/${productId}/grants${qs ? `?${qs}` : ''}`,
+  )
+
+  return {
+    items: data.items ?? [],
+    page: Number(meta.page ?? 1),
+    perPage: Number(meta.per_page ?? 20),
+    total: Number(meta.total ?? 0),
+  }
+}
+
+/**
+ * 发放资格。
+ *
+ * 边界/注意：
+ *   1. **同一个用户重复发放是"续期"**，不会产生第二条记录（表上有唯一索引兜住）。
+ *   2. `days` 传 **`null` 表示永久有效**；传 `undefined`（不传）则后端用默认 30 天。
+ *      这两种语义不同，别混：`null` 是明确的"永不过期"。
+ */
+export async function grantProduct(
+  productId: number,
+  userId: number,
+  days: number | null | undefined,
+  note = '',
+): Promise<ProductGrantItem> {
+  const body: Record<string, unknown> = { user_id: userId }
+
+  if (days !== undefined) body.days = days
+  if (note) body.note = note
+
+  const data = await apiRequest<{ grant: ProductGrantItem }>(
+    `/api/v1/admin/products/${productId}/grants`,
+    { method: 'POST', body },
+  )
+
+  return data.grant
+}
+
+/**
+ * 撤销资格。
+ *
+ * 边界/注意：
+ *   是 `POST .../revoke`，**不是 DELETE** —— 撤销是"收回权益"，记录要留着
+ *   （审计要回答"他曾经有过吗"）。撤销后用户仍可再次自助领取。
+ */
+export async function revokeProductGrant(grantId: number): Promise<ProductGrantItem> {
+  const data = await apiRequest<{ grant: ProductGrantItem }>(
+    `/api/v1/admin/product-grants/${grantId}/revoke`,
+    { method: 'POST' },
+  )
+
+  return data.grant
+}

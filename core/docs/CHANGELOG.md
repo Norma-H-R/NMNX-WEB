@@ -206,7 +206,79 @@ git status                  未提交清零
 
 ---
 
-## [0.26.0] - 2026-10-04
+## [0.28.0] - 2026-10-04
+
+### 新增：产品试用资格（模块 14 的延伸）
+
+按用户要求：**不做成侧栏菜单**，而是作为「产品」页里每个产品的一个入口（抽屉）——
+资格是"某个产品"的属性，放进侧栏的话进去还得再选一次产品，反而绕。
+
+**后端**
+
+- `2026_10_04_130000_create_product_grants_table`（新表 `product_grants`）
+- `Product/Models/ProductGrant.php`（新）
+- `Product/Services/ProductGrantService.php`（新）
+- `Product/Http/Controllers/AdminProductGrantController.php`（后台：列表 / 发放 / 撤销）
+- `Product/Http/Controllers/MemberProductController.php`（会员：我的资格 / 自助领取）
+- 5 条路由：`admin/products/{product}/grants`（GET/POST）、
+  `admin/product-grants/{grant}/revoke`（POST）、`member/product-grants`（GET/POST）
+
+**前端**
+
+- `api/products.ts` 增加资格相关接口
+- `ProductView.vue`：行操作加「资格」按钮 + 抽屉（发放表单 + 资格列表 + 撤销）
+
+### 几个刻意的设计（都写进了代码注释）
+
+1. **表名 `product_grants` 而不是 `product_licenses`** —— 项目里已有 License 模块（模块 03），
+   那是**机器维度**（`license_key` / `machine_id` / 宽限期）、面向 EA 客户端；
+   这张表是**用户维度**、面向站内会员的试用资格。名字必须能一眼分得开。
+2. **`expires_at = null` 表示永久有效**，不是"忘了填"。查有效性时 `null` 必须当"永不过期"——
+   写反了就变成"永不可用"，而界面上看不出任何异常（记录在、状态也是 active）。
+3. **"已过期"不写进 `status`** —— 那是 `expires_at` 算出来的结论。
+   存进去就等于造了一个必须靠定时任务刷新的状态字段（不刷就永远显示 active）。
+4. **`(product_id, user_id)` 唯一索引**：一个用户对一个产品只该有一条记录。
+   重复发放/领取是**续期**，不是新增 —— 否则"他还有几天到期"就没有唯一答案。
+5. **自助领取是幂等的**：已有有效资格就原样返回（带 `already: true`），不报错、**不续期**。
+   若在重复领取时"顺便续期"，用户每次点按钮都能把有效期往后推，等于无限试用。
+6. **`planned`（规划中）的产品不能领** —— 还没做出来的东西没有试用可言。
+7. **撤销用 `POST .../revoke` 而不是 `DELETE`**：撤销是"收回权益"，记录要留着
+   （审计要回答"他曾经有过吗"）。撤销后用户仍可再次领取 ——
+   要"禁止某人再领"那是另一个功能（黑名单），不要拿撤销当封禁。
+8. **会员侧不挂 `permission:`**：那些 key 描述的是后台管理动作，
+   而"领一个产品试用"是任何登录会员都有的普通能力，`auth:member` 就够。
+
+### 验证（浏览器实测，真实登录，不是塞令牌）
+
+```
+发放：用户 ID=1、天数留空 → 成功
+      列表出现 1 条：「南门会员 / 后台发 / 永久 / 撤销」
+      剩余显示「永久」—— 证明 expires_at=null 被正确当成"永不过期"
+
+幂等：再点一次「发放」→ 仍然只有 1 条（走的是续期，未新增第二条）
+
+撤销：点「撤销」并确认 → 状态变「已撤销」，**记录保留**
+      提示"已撤销（记录保留，用户仍可再次领取）"
+
+npm run build → ✓ built（type-check 通过，0 error；oxlint 0 warning）
+```
+
+### 一处自我修正
+
+写前端时把**本地变量**和**导入的 API 函数**都命名成了 `grantProduct`，
+`type-check` 直接报 `TS2440: Import declaration conflicts with local declaration`。
+改名 `grantTarget`（"要操作的目标产品"）后通过 ——
+**这类冲突肉眼很难发现，类型检查一秒定位**。
+
+### ⚠️ 还没做的
+
+1. **发放时只能填用户 ID**，没有"搜索用户"的选择器（需要用户搜索接口，本轮未做）；
+2. **官网（`face/`）侧的「领取」入口未接** —— 后端 `POST /api/v1/member/product-grants` 已就绪；
+3. 审计 / 自媒体 / 概览仍是占位壳（后端没有表）。
+
+---
+
+## [0.27.0] - 2026-10-04
 
 ### 新增：论坛端到端（模块 11 R13 / R19）+ 文章与公告管理页（模块 02）
 

@@ -2,6 +2,8 @@
 import { computed, h, onMounted, reactive, ref } from 'vue'
 import {
   NButton,
+  NDrawer,
+  NDrawerContent,
   NForm,
   NFormItem,
   NInput,
@@ -20,9 +22,13 @@ import {
   createProduct,
   deleteProduct,
   fetchProduct,
+  fetchProductGrants,
   fetchProducts,
+  grantProduct,
+  revokeProductGrant,
   updateProduct,
   type ProductDraft,
+  type ProductGrantItem,
   type ProductItem,
   type ProductStatus,
 } from '@/api/products'
@@ -58,6 +64,145 @@ const status = ref<ProductStatus | ''>('')
 const canCreate = computed(() => hasPermission('product.create'))
 const canEdit = computed(() => hasPermission('product.edit'))
 const canDelete = computed(() => hasPermission('product.delete'))
+
+// ── 试用资格（**刻意不做成侧栏菜单**：它是"某个产品"的属性，挂在这里才对） ──
+
+const grantOpen = ref(false)
+/** 当前正在操作哪个产品的资格。**不能叫 grantProduct** —— 会和导入的 API 函数重名 */
+const grantTarget = ref<ProductItem | null>(null)
+const grantItems = ref<ProductGrantItem[]>([])
+const grantLoading = ref(false)
+const grantUserId = ref<number | null>(null)
+const grantDays = ref<number | null>(null)
+const granting = ref(false)
+
+/** 只显示现在有效的（筛选在**后端**做 —— 列表是分页的，前端过滤会算错总数） */
+const effectiveOnly = ref(false)
+
+const grantProductName = computed(() => grantTarget.value?.name ?? '')
+
+/**
+ * 打开某个产品的资格抽屉。
+ *
+ * 边界/注意：
+ *   先把产品记下来（后面发放/拉列表都要它的 id），再拉数据。
+ */
+async function openGrants(row: ProductItem): Promise<void> {
+  grantTarget.value = row
+  grantItems.value = []
+  grantUserId.value = null
+  grantDays.value = null
+  effectiveOnly.value = false
+  grantOpen.value = true
+
+  await loadGrants()
+}
+
+async function loadGrants(): Promise<void> {
+  const product = grantTarget.value
+  if (!product) return
+
+  grantLoading.value = true
+  try {
+    const result = await fetchProductGrants(product.id, { effective: effectiveOnly.value })
+    grantItems.value = result.items
+  } catch (error) {
+    message.error(error instanceof ApiError ? error.message : '资格列表加载失败')
+  } finally {
+    grantLoading.value = false
+  }
+}
+
+/**
+ * 发放资格。
+ *
+ * 边界/注意：
+ *   `days` 留空（null）表示**永久有效** —— 这是后端明确定义的语义，
+ *   不是"用默认值"。所以这里把 null 原样传下去，不要转成 0 或 undefined。
+ */
+async function doGrant(): Promise<void> {
+  const product = grantTarget.value
+
+  if (!product || !grantUserId.value) {
+    message.warning('请填写要发放的用户 ID')
+    return
+  }
+
+  granting.value = true
+  try {
+    await grantProduct(product.id, grantUserId.value, grantDays.value)
+    message.success('已发放（同一用户重复发放是续期）')
+    await loadGrants()
+  } catch (error) {
+    message.error(error instanceof ApiError ? error.message : '发放失败')
+  } finally {
+    granting.value = false
+  }
+}
+
+async function doRevoke(row: ProductGrantItem): Promise<void> {
+  try {
+    await revokeProductGrant(row.id)
+    message.success('已撤销（记录保留，用户仍可再次领取）')
+    await loadGrants()
+  } catch (error) {
+    message.error(error instanceof ApiError ? error.message : '撤销失败')
+  }
+}
+
+/** 剩余天数的显示：null 是"永久"，0 是"已过期" —— 两者文案完全不同 */
+function remainingText(row: ProductGrantItem): string {
+  if (row.remaining_days === null) return '永久'
+  if (row.remaining_days === 0) return '已过期'
+
+  return `${row.remaining_days} 天`
+}
+
+const grantColumns: DataTableColumns<ProductGrantItem> = [
+  {
+    key: 'user',
+    title: '用户',
+    render: (row) => h('span', { class: 'strong' }, row.user?.name ?? '—'),
+  },
+  {
+    key: 'source',
+    title: '来源',
+    width: 76,
+    render: (row) =>
+      h(
+        NTag,
+        { size: 'small', bordered: false, type: row.source === 'self' ? 'info' : 'default' },
+        { default: () => (row.source === 'self' ? '自己领' : '后台发') },
+      ),
+  },
+  {
+    key: 'remaining',
+    title: '剩余',
+    width: 80,
+    render: (row) =>
+      h(
+        'span',
+        { class: row.effective ? 'strong' : 'muted' },
+        row.status === 'revoked' ? '已撤销' : remainingText(row),
+      ),
+  },
+  {
+    key: 'actions',
+    title: '',
+    width: 64,
+    render: (row) =>
+      row.status === 'active' && canEdit.value
+        ? h(
+            NPopconfirm,
+            { onPositiveClick: () => doRevoke(row), positiveText: '撤销', negativeText: '取消' },
+            {
+              trigger: () => h(NButton, { size: 'tiny', quaternary: true, type: 'error' }, { default: () => '撤销' }),
+              default: () => `撤销「${row.user?.name ?? '该用户'}」的资格？记录会保留。`,
+            },
+          )
+        : null,
+  },
+]
 
 const statusOptions: SelectOption[] = [
   { label: '全部阶段', value: '' },
@@ -295,7 +440,7 @@ const columns = computed<DataTableColumns<ProductItem>>(() => [
   {
     key: 'actions',
     title: '操作',
-    width: 168,
+    width: 208,
     fixed: 'right',
     render: (row) =>
       h('div', { class: 'actions' }, [
@@ -303,6 +448,14 @@ const columns = computed<DataTableColumns<ProductItem>>(() => [
           NButton,
           { size: 'tiny', quaternary: true, onClick: () => openDetail(row) },
           { default: () => '详情' },
+        ),
+
+        // 试用资格入口。**不做侧栏菜单**（用户要求）：它是"某个产品"的属性，
+        // 挂在产品行上才符合"这个产品有多少人领了"的心智
+        h(
+          NButton,
+          { size: 'tiny', quaternary: true, onClick: () => openGrants(row) },
+          { default: () => '资格' },
         ),
 
         // 没权限就不渲染按钮 —— 只是不让用户白点，真正的拦截在后端
@@ -481,6 +634,57 @@ onMounted(() => {
       </div>
       <div v-else class="muted">加载中…</div>
     </n-modal>
+
+    <!--
+      试用资格抽屉。
+      **刻意不做成侧栏菜单**（用户要求）：资格是"某个产品"的属性，
+      挂在产品的行上，看到的是"这个产品有多少人领了、谁领了"。
+      放进侧栏的话，进去还得再选一次产品，反而绕。
+    -->
+    <n-drawer v-model:show="grantOpen" :width="540">
+      <n-drawer-content :title="`试用资格 · ${grantProductName}`" closable>
+        <!-- 发放：按用户 ID 直接发 -->
+        <div class="grant-form">
+          <n-input-number
+            v-model:value="grantUserId"
+            size="small"
+            :min="1"
+            class="grant-user"
+            placeholder="用户 ID"
+          />
+          <n-input-number
+            v-model:value="grantDays"
+            size="small"
+            :min="1"
+            :max="3650"
+            class="grant-days"
+            placeholder="天数"
+          />
+          <n-button v-if="canEdit" size="small" type="primary" :loading="granting" @click="doGrant">
+            发放
+          </n-button>
+        </div>
+        <p class="grant-hint">
+          天数留空 = <strong>永久有效</strong>；填了就按天算。同一用户重复发放是「续期」，不会产生第二条记录。
+        </p>
+
+        <div class="grant-toolbar">
+          <n-button size="tiny" quaternary @click="effectiveOnly = !effectiveOnly; loadGrants()">
+            {{ effectiveOnly ? '显示全部' : '只看有效' }}
+          </n-button>
+          <span class="muted">共 {{ grantItems.length }} 条（当前页）</span>
+        </div>
+
+        <n-data-table
+          :columns="grantColumns"
+          :data="grantItems"
+          :loading="grantLoading"
+          :bordered="false"
+          :row-key="(row: ProductGrantItem) => row.id"
+          size="small"
+        />
+      </n-drawer-content>
+    </n-drawer>
   </div>
 </template>
 
@@ -529,6 +733,40 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* ── 试用资格抽屉 ── */
+
+.grant-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.grant-user {
+  width: 124px;
+}
+
+.grant-days {
+  width: 112px;
+}
+
+.grant-hint {
+  margin: 8px 0 14px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: #7c849b;
+}
+
+.grant-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.grant-hint strong {
+  color: #d5dbe8;
 }
 
 .narrow {

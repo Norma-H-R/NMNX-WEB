@@ -13,6 +13,8 @@ use App\Modules\Forum\Http\Controllers\AdminForumController;
 use App\Modules\Forum\Http\Controllers\MemberForumController;
 use App\Modules\Forum\Http\Controllers\PublicForumController;
 use App\Modules\Member\Http\Controllers\MemberAuthController;
+use App\Modules\Product\Http\Controllers\AdminProductGrantController;
+use App\Modules\Product\Http\Controllers\MemberProductController;
 use App\Modules\Product\Http\Controllers\AdminProductController;
 use App\Modules\Product\Http\Controllers\PublicProductController;
 use App\Modules\Rbac\Http\Controllers\PermissionController;
@@ -177,6 +179,16 @@ Route::prefix('v1')->group(function () {
                 Route::put('/posts/{post}', [MemberForumController::class, 'update']);
                 Route::delete('/posts/{post}', [MemberForumController::class, 'destroy']);
             });
+
+            /*
+            | 产品试用资格 —— 会员自助部分。
+            |
+            | ⚠️ **不挂 `permission:`**：那些 key 描述的是后台管理动作，
+            |    而"领一个产品试用"是任何登录会员都有的普通能力。
+            |    身份由 `auth:member` 保证就够了。
+            */
+            Route::get('/product-grants', [MemberProductController::class, 'index']);
+            Route::post('/product-grants', [MemberProductController::class, 'claim']);
         });
 
     });
@@ -313,6 +325,26 @@ Route::prefix('v1')->group(function () {
             // ⚠️ 物理删除，删完不可恢复（产品表没有 deleted_at）—— 前端必须二次确认
             Route::delete('/products/{product}', [AdminProductController::class, 'destroy'])
                 ->middleware('permission:product.delete');
+
+            /*
+            | 产品试用资格（模块 14 的延伸）—— **刻意不做成侧栏菜单**，
+            | 而是挂在产品的详情/列表里作为该产品的一个入口（用户要求）。
+            |
+            | 权限沿用 product.read / product.edit：`product.*` 里没有专门的
+            | "发放资格"权限点，语义上它属于"维护这个产品的用户权益"。
+            | 将来若要拆成独立权限，按规矩只在 PermissionRegistry 登记新 key。
+            |
+            | ⚠️ 撤销用 `POST .../revoke` 而不是 `DELETE`：
+            |    撤销是"收回权益"，记录要留着（审计要回答"他曾经有过吗"）。
+            */
+            Route::get('/products/{product}/grants', [AdminProductGrantController::class, 'index'])
+                ->middleware('permission:product.read');
+
+            Route::post('/products/{product}/grants', [AdminProductGrantController::class, 'store'])
+                ->middleware('permission:product.edit');
+
+            Route::post('/product-grants/{grant}/revoke', [AdminProductGrantController::class, 'revoke'])
+                ->middleware('permission:product.edit');
 
             /*
             | 论坛管理（模块 11 R19）。
