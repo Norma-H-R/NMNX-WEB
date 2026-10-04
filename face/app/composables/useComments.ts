@@ -1,5 +1,11 @@
 /**
- * 评论数据层（**当前是假数据**）—— 一个**跟业务无关**的通用层。
+ * 评论数据层 —— **一半真、一半假**（过渡状态）
+ *
+ * 已经接真数据的（文件末尾那一段）：
+ *   fetchPublicComments(type, id)  ← GET /api/v1/comments?target_type=…&target_id=…
+ *     —— 评论区组件（`CommentThread.vue`）顶层已经切到它。
+ *
+ * **仍是假数据**的：本地 `seeded()` 造的那一套（列表页的"多少条评论"还记得是假的）。
  *
  * ⚠️ 它是独立系统，不是博客的一部分（见 core/docs/modules/10-blog.md 决策 9）。
  *    博客、论坛、以后的官方文章，全都走这里同一个入口 —— 区别只在 `targetType`：
@@ -7,13 +13,15 @@
  *      fetchComments('blog', 12)        博客
  *      fetchComments('forum_post', 88)  论坛帖
  *
- * 接口（待后端实现）：`GET /api/v1/comments?target_type=…&target_id=…`
+ * 接口：`GET /api/v1/comments?target_type=…&target_id=…`
  *
  * ⚠️ 假数据一律**确定性生成**：同一个 target 不论在服务端还是浏览器里算，
  *    结果必须一模一样，否则 hydration 直接崩。
  *    `seeded()` 的种子由 `targetType:targetId` 拼出来，所以 "谁的第几条评论"
  *    永远是同一批 —— 也不需要预先造好全站评论。
  */
+
+import { apiRequest } from '~/composables/useApi'
 
 export interface Commenter {
   id: number
@@ -44,6 +52,73 @@ export interface Comment {
    * （乐观更新），得有个地方放得住。
    */
   mineState?: { liked?: boolean, disliked?: boolean, favorited?: boolean }
+}
+
+// ---------------------------------------------------------------------------
+// 真数据：走 core 的通用评论接口
+// ---------------------------------------------------------------------------
+
+/** 后端返回的单条评论（snake_case，字段名与前端契约不同） */
+interface ApiComment {
+  id: number
+  parent_id: number | null
+  depth: number
+  path: string
+  user: { id: number, name: string } | null
+  body: string
+  stats: { like: number, dislike: number, favorite: number, reply: number }
+  /** ⚠️ 未登录时是 `null` */
+  mine: { liked?: boolean, disliked?: boolean, favorited?: boolean } | null
+  created_at: string | null
+  children: ApiComment[]
+}
+
+/**
+ * 后端评论 → 前端评论（**字段映射只在这一处**）。
+ *
+ * 边界/注意：
+ *   `mine` → `mineState`：**接口叫 mine、前端类型叫 mineState**（历史原因，
+ *   见上面 `Comment` 的注释）。映射时转一次，前端各处就不用记两个名字。
+ *   未登录时接口给 `null`，映射成 `undefined`（前端类型是可选的）。
+ *
+ * @param item 后端评论
+ * @returns 前端评论（含递归子节点）
+ */
+function toComment(item: ApiComment): Comment {
+  return {
+    id: item.id,
+    parentId: item.parent_id,
+    depth: item.depth,
+    path: item.path,
+    user: { id: item.user?.id ?? 0, name: item.user?.name ?? '' },
+    body: item.body,
+    stats: item.stats ?? { like: 0, dislike: 0, favorite: 0, reply: 0 },
+    createdAt: item.created_at ?? '',
+    children: (item.children ?? []).map(toComment),
+    mineState: item.mine ?? undefined,
+  }
+}
+
+/**
+ * 取某个目标对象的**顶层评论树**（从接口来）。
+ *
+ * 边界/注意：
+ *   1. 返回的是**顶层**评论（子级挂在各自的 `children` 里，递归已由映射处理）。
+ *   2. 后端对"这个目标还没有评论"返回空数组，不报错 —— 调用方不用特判。
+ *   3. **评论树与"评论数"必须同源**：列表上那个数字要跟这里对得上，
+ *      否则会出现"显示 7 条评论，点进去一条都没有"。
+ *
+ * @param targetType 目标类型（`blog` / `forum_post` / …）
+ * @param targetId 目标 ID
+ * @returns 顶层评论（每条含完整子树）
+ * @throws ApiError 后端不可用或返回非 2xx
+ */
+export async function fetchPublicComments(targetType: string, targetId: number): Promise<Comment[]> {
+  const data = await apiRequest<{ total: number, items: ApiComment[] }>(
+    `/api/v1/comments?target_type=${encodeURIComponent(targetType)}&target_id=${targetId}`,
+  )
+
+  return (data.items ?? []).map(toComment)
 }
 
 // ---------------------------------------------------------------------------

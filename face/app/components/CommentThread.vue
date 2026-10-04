@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
-import { currentMemberId, fetchComments, type Comment } from '~/composables/useComments'
+import { computed, reactive, ref, watch } from 'vue'
+import { currentMemberId, fetchComments, fetchPublicComments, type Comment } from '~/composables/useComments'
 import CommentNode from '~/components/comment/CommentNode.vue'
 
 /**
@@ -48,9 +48,26 @@ const emit = defineEmits<{
 // ---------------------------------------------------------------------------
 // 数据：顶层自己取；子层用父级给的
 // ---------------------------------------------------------------------------
-const own = ref<Comment[]>(
-  props.nodes ?? (props.targetType ? fetchComments(props.targetType, props.targetId) : []),
+/*
+ * 数据：顶层**从接口取**（`fetchPublicComments`），子层用父级给的 `nodes`。
+ *
+ * 两个刻意的写法：
+ *   1. `useAsyncData` **无条件调用** —— 它是组合式函数，有条件地调会破坏 hook 顺序；
+ *      而这个组件是**递归**的，问题会被放大。所以"子层"的 fetcher 直接返回空数组，
+ *      不发请求（key 含 target，同一个目标的多层实例共用一个请求）。
+ *   2. `own` 仍然是**可写的 ref**，数据到了再填进去 ——
+ *      原有的"发言后本地插入一条"逻辑依赖它可写，换成 computed 就全废了。
+ */
+const { data: fetched } = await useAsyncData(
+  () => `comments:${props.targetType}:${props.targetId}`,
+  () => (props.nodes === undefined && props.targetType !== ''
+    ? fetchPublicComments(props.targetType, props.targetId)
+    : Promise.resolve([] as Comment[])),
 )
+
+const own = ref<Comment[]>([])
+
+watch(fetched, (value) => { own.value = value ?? [] }, { immediate: true })
 
 const items = computed(() => props.nodes ?? own.value)
 
