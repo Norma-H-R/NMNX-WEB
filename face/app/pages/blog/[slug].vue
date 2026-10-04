@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { fetchAuthor, fetchPublicBlog, fetchPublicBlogs, type Blog, type BlogAttachment } from '~/composables/useBlog'
+import { computed, ref, watch } from 'vue'
+import { fetchAuthor, fetchPublicBlog, fetchPublicBlogs, reactToBlog, type Blog, type BlogAttachment } from '~/composables/useBlog'
+import { useAccount } from '~/composables/useAccount'
+import { ApiError } from '~/composables/useApi'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
@@ -35,8 +37,18 @@ const html = computed(() => blog.value?.bodyHtml ?? '')
 const author = computed(() => {
   const b = blog.value
 
-  return b ? fetchAuthor(b.author.id) : null
+  // 把作者名一起传下去：作者接口没接之前，fetchAuthor 要靠它兜底，
+  // 否则库里来的作者 id 在假数据池里找不到，卡片就不显示了
+  return b ? fetchAuthor(b.author.id, b.author.name) : null
 })
+
+/**
+ * 这篇是不是我写的 —— 决定返回按钮回哪儿。
+ * 「我的博客」和「公共博客」是两个地方，写死了就会把人送错。
+ */
+const { logged, user } = useAccount()
+
+const isMine = computed(() => logged.value && !!blog.value && blog.value.author.id === user.id)
 
 /**
  * 相关推荐：同 tag 的前 3 篇。
@@ -74,22 +86,60 @@ const reacted = ref<{ liked: boolean, favorited: boolean, blocked: boolean }>({
   blocked: false,
 })
 
-/** 乐观更新：先动本地；真实环境失败要回滚 */
-function react(type: 'like' | 'favorite' | 'block') {
+/** 会员令牌 + 互动失败原因（未登录不发请求、失败要有话可说） */
+const { token } = useAccount()
+const reactError = ref('')
+
+/*
+ * 初始状态**来自服务端**：详情接口带 `mine`（"我点过没"）。
+ * 后端对**未登录**返回 `mine: null` —— 那是刻意的："你没登录"和"你没点过赞"是两件事。
+ * 数据层已把 null 映射成"三个 false"，这里直接抄过来。
+ * 用 watch 而不是直接读：数据是异步到的（先渲染、后填）。
+ */
+watch(blog, (value) => {
+  reacted.value = {
+    liked: value?.mine?.liked ?? false,
+    favorited: value?.mine?.favorited ?? false,
+    blocked: value?.mine?.blocked ?? false,
+  }
+}, { immediate: true })
+
+/**
+ * 互动（点赞 / 收藏 / 拉黑）—— **现在真的写库了**（与列表页同一套三段式）。
+ *
+ * ① 乐观改本地 → ② 真写库 → ③ 失败回滚并留提示。
+ * **回滚是必须的**：只乐观不回滚比不乐观更糟 —— 用户以为点上了，刷新一看没变。
+ * 未登录时**不发请求**（会 401），只留一句提示，让人知道"要登录才有互动"。
+ */
+async function react(type: 'like' | 'favorite' | 'block') {
   const b = blog.value
   if (!b) return
 
   const key = type === 'like' ? 'liked' : type === 'favorite' ? 'favorited' : 'blocked'
+  const wasOn = reacted.value[key]
+  const next = !wasOn
 
-  if (reacted.value[key]) {
-    reacted.value[key] = false
-    b.stats[type] -= 1
+  // ① 乐观
+  reacted.value[key] = next
+  b.stats[type] += next ? 1 : -1
+
+  if (token.value === null) {
+    reactError.value = '登录后才能互动。'
 
     return
   }
 
-  reacted.value[key] = true
-  b.stats[type] += 1
+  reactError.value = ''
+
+  try {
+    // ② 真写库
+    await reactToBlog(b.id, type, next, token.value)
+  } catch (caught) {
+    // ③ 回滚 —— 见函数注释
+    reacted.value[key] = wasOn
+    b.stats[type] += next ? -1 : 1
+    reactError.value = caught instanceof ApiError ? caught.message : '操作没成功，请重试。'
+  }
 }
 
 useHead(() => ({
@@ -100,7 +150,11 @@ useHead(() => ({
 <template>
   <section class="section">
     <div class="container">
-      <BackFab fallback="/blog" label="全部博客" />
+      <!-- 自己的博客 → 回「我的博客」；别人的 → 回公共列表 -->
+      <BackFab
+        :fallback="isMine ? '/blog/mine' : '/blog'"
+        :label="isMine ? '我的博客' : '全部博客'"
+      />
 
       <!-- 原标题滚出页头之后，这条会逐字翻上来（盯的是下面那个 h1） -->
       <StickyTitle v-if="blog" :text="blog.title" />

@@ -18,7 +18,17 @@ import { goWithVeil } from '~/composables/usePageLink'
  *    所以这一页的数据在客户端取，首屏交给 `pending` 画占位。
  *    `watch: [token]` 是为了"令牌稍后才恢复出来"的情况：一到就自动重取。
  */
-const { token } = useAccount()
+const { token, user } = useAccount()
+
+/**
+ * 「装修主页」的入口。
+ *
+ * ⚠️ 装修面板本身**不在这一页**，在个人主页 `/u/{id}` 上
+ *    （顶图 / 小图头像 / 简介，见 useProfileDecor）。
+ *    这里只是把入口摆出来 —— 用户翻到「我的博客」时找装修是本能反应，
+ *    让他自己猜到"要去个人主页"太绕了。
+ */
+const myHome = computed(() => `/u/${user.id}`)
 
 const { data: blogsData, pending } = await useAsyncData(
   'blog:mine',
@@ -104,7 +114,12 @@ const TABS = [
           </button>
         </div>
 
-        <a class="mini mini--key" href="/blog/new" @click="goWithVeil($event, '/blog/new')">写一篇</a>
+        <div class="acts">
+          <a class="mini" :href="myHome" @click="goWithVeil($event, myHome)">装修主页</a>
+          <a class="mini mini--key" href="/blog/new" @click="goWithVeil($event, '/blog/new')">
+            写一篇
+          </a>
+        </div>
       </div>
 
       <ul class="rows">
@@ -253,6 +268,13 @@ const TABS = [
   border-color: rgba(110, 231, 255, 0.45);
   color: var(--cyan);
   background: rgba(110, 231, 255, 0.08);
+}
+
+/* 右侧那两个按钮：包一层，免得被 .bar 的 space-between 拉开 */
+.acts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 /* ---------------------------- 列表 ---------------------------- */
