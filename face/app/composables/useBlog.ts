@@ -26,6 +26,7 @@
 // 评论是**独立系统**（见 10-blog.md 决策 9），这里只引用它的计数，
 // 不自己造评论 —— 否则列表页显示的条数会和详情页的评论树对不上。
 import { countComments } from '~/composables/useComments'
+import { getDecor } from '~/composables/useProfileDecor'
 import { apiRequest } from '~/composables/useApi'
 
 // ---------------------------------------------------------------------------
@@ -549,6 +550,8 @@ export interface AuthorProfile extends Member {
   hue: number
   /** 覆盖图（未上传为 null，前端渲染占位块，同封面的处理） */
   banner: string | null
+  /** 小图 / 头像（未上传为 null，前端用名字首字兜底） */
+  avatar: string | null
   /** 主页是否被作者"装修"过 */
   decorated: boolean
   stats: { posts: number, like: number, favorite: number, view: number }
@@ -564,19 +567,35 @@ const BIOS = [
 ]
 
 /** ← GET /api/v1/public/authors/{id} */
-export function fetchAuthor(id: number): AuthorProfile | null {
-  const base = MEMBERS.find((m) => m.id === id)
-  if (!base) return null
+export function fetchAuthor(id: number, fallbackName?: string): AuthorProfile | null {
+  /*
+   * ⚠️ **必须能兜底，不能返回 null。**
+   *
+   * 博客列表和详情已经切到数据库了（见文件下半部分），作者 id 是库里的 user id，
+   * 跟下面 `MEMBERS` 这个假数据池**对不上**。之前这里 `find` 不到就 `return null`，
+   * 结果详情页左侧那张作者卡因为 `v-if="author"` 整块不渲染 —— 用户报的就是这个。
+   *
+   * 作者接口接上之前，找不到就用「博客里带的作者名」拼一个出来，
+   * 卡片至少能正常显示。
+   */
+  const base = MEMBERS.find((m) => m.id === id) ?? {
+    id,
+    name: fallbackName ?? `用户 ${id}`,
+  }
 
   const rnd = seeded(id * 977)
   const posts = fetchBlogs().filter((b) => b.author.id === id)
 
+  // 用户**自己装修过**的部分优先：顶图 / 头像 / 简介 / 主题色
+  const decor = getDecor(id)
+
   return {
     ...base,
-    bio: pick(rnd, BIOS),
-    hue: (id * 47) % 360,
-    banner: id % 3 === 0 ? null : coverSvg(seeded(id * 31)),
-    decorated: id % 3 !== 0,
+    bio: decor.bio ?? pick(rnd, BIOS),
+    hue: decor.hue ?? (id * 47) % 360,
+    banner: decor.banner ?? (id % 3 === 0 ? null : coverSvg(seeded(id * 31))),
+    avatar: decor.avatar ?? null,
+    decorated: !!(decor.banner || decor.avatar || decor.bio || decor.hue != null),
     stats: {
       posts: posts.length,
       like: posts.reduce((s, b) => s + b.stats.like, 0),
@@ -756,4 +775,51 @@ export async function fetchMyStatsLive(token: string | null): Promise<MyBlogStat
     block: data.stats?.block ?? 0,
     view: data.stats?.view ?? 0,
   }
+}
+
+/**
+ * 对一篇博客点赞 / 收藏 / 拉黑（或取消）。
+ *
+ * 用法：
+ *   await reactToBlog(13, 'like', true, token)    // 点赞
+ *   await reactToBlog(13, 'like', false, token)   // 取消点赞
+ *
+ * 边界/注意：
+ *   1. **两个动词、参数位置不同**（后端就是这么设计的，别想着统一）：
+ *      `POST …/reactions` 的 `type` 走 **body**，`DELETE …/reactions` 的 `type` 走 **query**。
+ *      写错了不会报错，只会静默地对"没指定类型"发一次请求 —— 所以这里写死清楚。
+ *   2. 调用方应当**乐观更新 + 失败回滚**（页面注释里早就这么要求了）：
+ *      先改本地数字让点击立刻有反馈，失败再改回来。这个函数只负责发请求，
+ *      **不做乐观更新** —— 那件事必须由持有列表的页面做，数据层不知道 UI 想怎么画。
+ *
+ * @param id 博客 id
+ * @param type 互动类型
+ * @param on true = 加上，false = 取消
+ * @param token 会员令牌（未登录时调用方**不该**调它 —— 这里不兜底，直接发就会 401）
+ * @returns 无
+ * @throws ApiError 未登录 / 令牌失效 / 后端不可用
+ *
+ * @version 0.1.0
+ * @since 2026-10-04
+ */
+export async function reactToBlog(
+  id: number,
+  type: 'like' | 'favorite' | 'block',
+  on: boolean,
+  token: string,
+): Promise<void> {
+  if (on) {
+    await apiRequest(`/api/v1/member/blogs/${id}/reactions`, {
+      method: 'POST',
+      token,
+      body: { type },
+    })
+
+    return
+  }
+
+  await apiRequest(`/api/v1/member/blogs/${id}/reactions?type=${encodeURIComponent(type)}`, {
+    method: 'DELETE',
+    token,
+  })
 }

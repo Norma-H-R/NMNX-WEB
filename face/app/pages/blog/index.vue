@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { fetchPublicBlogs, type Blog } from '~/composables/useBlog'
+import { fetchPublicBlogs, reactToBlog, type Blog } from '~/composables/useBlog'
+import { useAccount } from '~/composables/useAccount'
+import { ApiError } from '~/composables/useApi'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
@@ -19,6 +21,18 @@ const { data, error, pending } = await useAsyncData('blog:list', () => fetchPubl
 
 const blogs = computed<Blog[]>(() => data.value ?? [])
 
+/** 会员令牌：互动要登录，未登录时不发请求只提示 */
+const { token } = useAccount()
+
+/**
+ * 互动失败的原因。
+ *
+ * ⚠️ **目前只赋值、页面上还没显示出来**（模板里没有对应的提示位）——
+ *    已记为待办。现在失败时用户看到的是"数字弹回去"（回滚生效 ✓），
+ *    但看不到"为什么"。补提示位时把 `reactError` 渲染到列表上方即可。
+ */
+const reactError = ref('')
+
 /** 排序：最新 / 最热 */
 const sort = ref<'new' | 'hot'>('new')
 
@@ -28,19 +42,45 @@ const list = computed(() =>
     : blogs.value,
 )
 
-/** 就地互动：先乐观改本地数字；真实环境里失败要回滚（见文档待办） */
-function react(b: Blog, type: 'like' | 'favorite' | 'block') {
+/**
+ * 就地互动（点赞 / 收藏 / 拉黑）—— **现在真的写库了**。
+ *
+ * 三段式，缺一不可：
+ *   ① **乐观更新**：先改本地数字 —— 等接口回来再变，点击会有明显延迟感；
+ *   ② **发请求**：`POST`（加上）或 `DELETE`（取消），两个动词的参数位置不同，
+ *      细节见 `useBlog.ts` 的 `reactToBlog()`；
+ *   ③ **失败回滚**：把本地数字改回去，并给出提示 ——
+ *      **只乐观不回滚**比不乐观更糟：用户以为点上了，刷新一看没变。
+ *
+ * 未登录时**不发请求**（会 401），只给一句提示 —— 让人知道"要登录才有互动"，
+ * 而不是点了没反应。
+ */
+async function react(b: Blog, type: 'like' | 'favorite' | 'block') {
   const key = type === 'like' ? 'liked' : type === 'favorite' ? 'favorited' : 'blocked'
+  const wasOn = b.mine[key]
+  const next = !wasOn
 
-  if (b.mine[key]) {
-    b.mine[key] = false
-    b.stats[type] -= 1
+  // ① 乐观
+  b.mine[key] = next
+  b.stats[type] += next ? 1 : -1
+
+  if (token.value === null) {
+    reactError.value = '登录后才能互动。'
 
     return
   }
 
-  b.mine[key] = true
-  b.stats[type] += 1
+  reactError.value = ''
+
+  try {
+    // ② 真写库
+    await reactToBlog(b.id, type, next, token.value)
+  } catch (caught) {
+    // ③ 回滚 —— 见函数注释第 ③ 条
+    b.mine[key] = wasOn
+    b.stats[type] += next ? -1 : 1
+    reactError.value = caught instanceof ApiError ? caught.message : '操作没成功，请重试。'
+  }
 }
 
 /** 日期只取 YYYY-MM-DD。用 UTC 拼串而不是 toLocaleDateString ——
