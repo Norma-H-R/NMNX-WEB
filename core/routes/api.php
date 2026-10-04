@@ -19,6 +19,7 @@ use App\Modules\Forum\Http\Controllers\MemberForumController;
 use App\Modules\Forum\Http\Controllers\PublicForumController;
 use App\Modules\Member\Http\Controllers\AdminUserController;
 use App\Modules\Media\Http\Controllers\AdminFileController;
+use App\Modules\Media\Http\Controllers\AdminMediaAccountController;
 use App\Modules\Media\Http\Controllers\MemberUploadController;
 use App\Modules\Product\Http\Controllers\AdminTrialApplicationController;
 use App\Modules\Product\Http\Controllers\MemberTrialApplicationController;
@@ -462,6 +463,37 @@ Route::prefix('v1')->group(function () {
 
             Route::delete('/files/{file}', [AdminFileController::class, 'destroy'])
                 ->middleware('permission:media.delete');
+
+            /*
+            | 自媒体账号（模块 15）—— **与文件库不是一回事**：
+            |   文件库管"上传了哪些文件"（`uploads`），自媒体管"往哪些平台发内容"（`media_*`）。
+            |
+            | ⚠️ 凭据（AppSecret / EncodingAESKey）**永不回显**：
+            |    出参里只有末 4 位提示串。详情也不给明文 ——
+            |    前端拿不到明文，也就不可能泄漏它。
+            |
+            | ⚠️ 本轮**不做真的对接微信**（driver、回调验签、消息入库、菜单下发）——
+            |    那些要真实 AppID 才能联调，见 docs/modules/15-media.md 的待办。
+            |    本轮只把"死数据"变成"真能增删改查的数据"。
+            */
+            Route::get('/media/accounts', [AdminMediaAccountController::class, 'index'])
+                ->middleware('permission:media.read');
+
+            Route::get('/media/accounts/{account}', [AdminMediaAccountController::class, 'show'])
+                ->middleware('permission:media.read');
+
+            Route::post('/media/accounts', [AdminMediaAccountController::class, 'store'])
+                ->middleware('permission:media.channel');
+
+            Route::patch('/media/accounts/{account}', [AdminMediaAccountController::class, 'update'])
+                ->middleware('permission:media.channel');
+
+            // 设为默认**单列一个动作** —— 它会影响同平台的其它行（见控制器注释）
+            Route::post('/media/accounts/{account}/default', [AdminMediaAccountController::class, 'setDefault'])
+                ->middleware('permission:media.channel');
+
+            Route::delete('/media/accounts/{account}', [AdminMediaAccountController::class, 'destroy'])
+                ->middleware('permission:media.channel');
 
             /*
             | 用户管理（统筹盘点缺口 #1 的**读**接口）。

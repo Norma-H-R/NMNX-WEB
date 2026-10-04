@@ -101,6 +101,33 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
 
         /*
+         * ⚠️ **换成"保留指定空串"的那一版**（与上面那条是同一类坑，但后果更重）。
+         *
+         * 框架默认把请求里**所有**空串转成 null。对大多数字段没问题，
+         * 但**"清空某个字段"这个语义会被它破坏**：
+         *   运营清空密钥输入框并保存（意图是删掉凭据），
+         *   请求体是 `{"app_secret": ""}`，到校验层却成了 null，
+         *   于是 `string` 规则拒绝 → 422「app_secret 必须是字符串」——
+         *   而运营什么都没填错。**"清空凭据"从此做不成**，只能删号重建。
+         *
+         * ⚠️ 注意这里**不是** `ConvertEmptyStringsToNull::except([...])` ——
+         *    **那个方法根本不存在**（`TrimStrings` 有 `except()`，它没有）。
+         *    第一次我以为有、直接这么写，结果**整个应用起不来**：
+         *    `Call to undefined method ConvertEmptyStringsToNull::except()`。
+         *    它只提供 `skipWhen()`（跳过整个中间件，粒度太粗）与
+         *    受保护的 `transform()` —— 所以正确做法是**继承并覆盖 transform**，
+         *    见 `App\Modules\Support\Http\Middleware\KeepEmptyStrings`。
+         *
+         * 用 `replace()` 而不是再 `append()` 一个：同时挂两个的话，
+         * 后一个只会看到前一个的产物，行为取决于顺序 —— 那种"看起来生效了"的
+         * 写法出问题时极难查，不如**换掉**、只留一个。
+         */
+        $middleware->replace(
+            \Illuminate\Foundation\Http\Middleware\ConvertEmptyStringsToNull::class,
+            \App\Modules\Support\Http\Middleware\KeepEmptyStrings::class,
+        );
+
+        /*
          * 鉴权通道的别名 —— **全项目唯一的权限判定入口**。
          *
          * 用法（路由上声明式）：
