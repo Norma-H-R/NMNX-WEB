@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { ApiError, apiRequest } from '~/composables/useApi'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
@@ -15,7 +16,7 @@ import { goWithVeil } from '~/composables/usePageLink'
  * `POST /api/v1/member/trial-applications`，落库后由运营在后台处理。
  */
 
-const { logged, sessionReady, user, restoreSession } = useAccount()
+const { logged, sessionReady, user, restoreSession, token } = useAccount()
 
 onMounted(restoreSession)
 
@@ -53,23 +54,73 @@ const KINDS = [
 const sent = ref(false)
 const touched = ref(false)
 
+/** 提交中 / 失败原因（失败原因直接用后端给的 message） */
+const sending = ref(false)
+const error = ref('')
+
+/** 后端说"你已经提交过了"时为真 —— 提示文案与首次成功不同 */
+const duplicated = ref(false)
+
 const canSubmit = computed(
   () => form.name.trim() && form.phone.trim() && /^\S+@\S+\.\S+$/.test(form.email.trim()),
 )
 
-function submit() {
+/**
+ * 提交申请 —— **真的落库**（`POST /api/v1/member/trial-applications`）。
+ *
+ * 三件事：
+ *   1. **未登录不发请求**：页面本来就要求"先注册才能申请"（后端也会 401），
+ *      直接拦在前端，提示更清楚，也省一次必然失败的请求；
+ *   2. **`duplicated: true`**：同一个人已有待处理申请时，后端不会重复落库，
+ *      而是把那一条还回来并置这个标记 —— 这时候要告诉用户"你已经提交过了"，
+ *      而不是又演一遍"提交成功"（那会让他以为申请了两份）；
+ *   3. **失败把后端 message 原样显示**（"手机号格式不对"之类），不拼笼统的"提交失败"。
+ */
+async function submit() {
   touched.value = true
-  if (!canSubmit.value) return
+  if (!canSubmit.value || sending.value) return
 
-  // 假提交：真实环境是 POST /api/v1/member/trial-applications，
-  // 落库后由运营在后台处理，联系完再发资格
-  sent.value = true
+  if (token.value === null) {
+    error.value = '请先注册登录后再申请。'
+
+    return
+  }
+
+  sending.value = true
+  error.value = ''
+
+  try {
+    const data = await apiRequest<{ application: unknown, duplicated: boolean }>(
+      '/api/v1/member/trial-applications',
+      {
+        method: 'POST',
+        token: token.value,
+        body: {
+          name: form.name.trim(),
+          phone: form.phone.trim(),
+          email: form.email.trim(),
+          platform: form.platform,
+          scale: form.scale,
+          kind: form.kind,
+          ...(form.note.trim() ? { note: form.note.trim() } : {}),
+        },
+      },
+    )
+
+    duplicated.value = data.duplicated === true
+    sent.value = true
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '提交失败，请稍后重试。'
+  } finally {
+    sending.value = false
+  }
 }
 </script>
 
 <template>
   <section class="section">
-    <BackFab fallback="/" label="回到首页" />
+    <!-- 入口在产品页底部（"测试资格申请领取"那块），所以"上一层"是产品页，不是首页 -->
+    <BackFab fallback="/products" label="产品介绍" />
 
     <div class="container">
       <header class="head" v-reveal="{ selector: '.rv', stagger: 0.1 }">
@@ -99,10 +150,17 @@ function submit() {
         <!-- 提交成功 -->
         <div v-if="sent" class="done rv" v-reveal>
           <span class="done__icon" aria-hidden="true">✓</span>
-          <h2 class="done__t">申请已提交</h2>
+          <!-- 后端说这条是重复提交时，标题要不一样 —— 否则用户会以为申请了两份 -->
+          <h2 class="done__t">{{ duplicated ? '你已经提交过了' : '申请已提交' }}</h2>
           <p class="done__p">
-            我们会在两个工作日内通过 <b>{{ form.phone }}</b> 或
-            <b>{{ form.email }}</b> 联系你。
+            <template v-if="duplicated">
+              你的申请还在处理队列里，不用重复提交。我们会通过
+              <b>{{ form.phone }}</b> 或 <b>{{ form.email }}</b> 联系你。
+            </template>
+            <template v-else>
+              我们会在两个工作日内通过 <b>{{ form.phone }}</b> 或
+              <b>{{ form.email }}</b> 联系你。
+            </template>
           </p>
           <a class="btn btn--ghost" href="/" @click="goWithVeil($event, '/')">
             <span>回到首页</span>
@@ -193,8 +251,18 @@ function submit() {
           <div class="row row--foot">
             <span class="row__k" />
             <div class="row__v foot">
-              <span class="foot__tip">提交后我们会在两个工作日内联系你</span>
-              <button type="button" class="btn" :disabled="touched && !canSubmit" @click="submit">
+              <!-- 失败原因直接用后端给的那句；提交中给个明确反馈，别让人重复点 -->
+              <span class="foot__tip">
+                <em v-if="error" class="foot__err">{{ error }}</em>
+                <template v-else-if="sending">正在提交…</template>
+                <template v-else>提交后我们会在两个工作日内联系你</template>
+              </span>
+              <button
+                type="button"
+                class="btn"
+                :disabled="(touched && !canSubmit) || sending"
+                @click="submit"
+              >
                 提交申请
               </button>
             </div>
@@ -367,6 +435,12 @@ function submit() {
 .foot__tip {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* 失败提示用告警色，和"提交后我们会在两个工作日内联系你"这种说明区分开 */
+.foot__err {
+  color: var(--gold);
+  font-style: normal;
 }
 
 .btn:disabled {

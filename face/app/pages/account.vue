@@ -19,7 +19,11 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
  * ⚠️ 接后端的进度（改之前先看这里）：
  *   · **登录已接**：手机号 / 邮箱 + 密码 → POST /api/v1/member/login。
  *     令牌与登录态由 composables/useAccount 管（本地持久化 + 4 小时超时）。
- *   · **注册还没接**：需要后端支持"手机号注册"（`users.email` 得可空），见 07-member.md 待办。
+ *   · **注册已接**（2026-10-05）：→ POST /api/v1/member/register，
+ *     **只支持邮箱**（后端只认 `email` + `password` + `password_confirmation`），
+ *     成功响应里直接带令牌，所以**注册即登录**。
+ *     ⚠️ 原来的注册表单收的是"验证码"、且提供"手机号注册" —— 两者与后端都对不上，
+ *        已改成「邮箱 + 密码 + 确认密码」并去掉手机号那条路。
  *   · **验证码 / 第三方登录还没接**：属需求 C-6 的"预留接口"，UI 保留，点了会提示"开发中"。
  *   · 账户面板里的**授权 / 设备 / 订单 / 战报**仍是假数据：后端 License / Client 模块还没做。
  */
@@ -42,6 +46,7 @@ const {
   startClock,
   restoreSession,
   login,
+  register,
   // 本页自己也有一个 logout()（负责复位这一页的状态），共享的那个改名以免撞名
   logout: logoutAccount,
 } = useAccount()
@@ -62,6 +67,15 @@ const form = reactive({
   code: '',
   password: '',
   newPassword: '',
+  /**
+   * 注册时的确认密码。
+   *
+   * ⚠️ 这一格**原来是验证码**（`code`），但后端注册要的是**确认密码**
+   *    （`password_confirmation`）—— 我们是拿空请求打过去、从校验错误
+   *    （"密码 两次输入不一致"）反推出来的。留着验证码框的话，
+   *    用户填完提交必然 422，而且提示会对不上他填的东西。
+   */
+  confirmPassword: '',
 })
 
 // ---------------------------------------------------------------------------
@@ -86,6 +100,13 @@ const F = {
     ac: 'new-password',
     placeholder: '至少 8 位，含字母与数字',
   },
+  // 注册要两次密码一致（后端校验 password_confirmation）
+  confirmPassword: {
+    label: '确认密码',
+    type: 'password',
+    ac: 'new-password',
+    placeholder: '再输一次',
+  },
 }
 
 // 每种「态 × 方式」用哪几个字段。
@@ -102,9 +123,14 @@ const SCHEME = {
     phone: ['phone', 'password'],
     email: ['email', 'password'],
   },
+  /*
+   * 注册：**只有邮箱**（后端 `POST /member/register` 只认 email，
+   * 手机号传了会被忽略）。所以这里不再提供"手机号注册"那条 ——
+   * 给了也提交不上去，用户填完才发现必然 422。
+   * 字段用「邮箱 + 密码 + 确认密码」，与后端校验逐字对齐。
+   */
   register: {
-    phone: ['phone', 'code', 'newPassword'],
-    email: ['email', 'code', 'newPassword'],
+    email: ['email', 'newPassword', 'confirmPassword'],
   },
 }
 
@@ -288,10 +314,11 @@ onBeforeUnmount(() => {
 })
 
 // ---------------------------------------------------------------------------
-// 交互：登录**已接后端**（POST /api/v1/member/login）
+// 交互：登录与注册**都已接后端**
+//   · 登录 → POST /api/v1/member/login（手机号或邮箱 + 密码）
+//   · 注册 → POST /api/v1/member/register（**只有邮箱方式**，成功即登录）
 //
-// 注册、验证码、第三方登录**还没接** —— 它们属于后续工作（注册要先让后端的
-// email 可空，见 core/docs/modules/07-member.md 待办）。
+// 仍是预留的：**验证码**与**第三方登录**（需求 C-6），点了给一句"开发中"。
 // ---------------------------------------------------------------------------
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -304,20 +331,36 @@ async function submit() {
     return
   }
 
-  if (tab.value === 'register') {
-    error.value = '注册接口开发中，请先用测试账号登录（手机号 11111 / 密码 11111）'
-    return
-  }
-
   error.value = ''
   loading.value = true
 
   try {
-    // 手机号方式传 phone、邮箱方式传 email；后端两种都支持
-    await login({
-      ...(way.value === 'email' ? { email: form.email } : { phone: form.phone }),
-      password: form.password,
-    })
+    if (tab.value === 'register') {
+      /*
+       * 注册（**只有邮箱**）。
+       *
+       * 提交前先本地对一次"两次密码一致" —— 不是不信任后端（后端也校验），
+       * 而是让用户**不用等一个来回**就知道自己两次打的不一样。
+       * 真正的判定仍以后端为准（它返回"密码 两次输入不一致。"）。
+       */
+      if (form.newPassword !== form.confirmPassword) {
+        error.value = '两次输入的密码不一致'
+
+        return
+      }
+
+      await register({
+        email: form.email,
+        password: form.newPassword,
+        passwordConfirmation: form.confirmPassword,
+      })
+    } else {
+      // 手机号方式传 phone、邮箱方式传 email；后端两种都支持
+      await login({
+        ...(way.value === 'email' ? { email: form.email } : { phone: form.phone }),
+        password: form.password,
+      })
+    }
 
     // 成功：先炸一下青光再切面板态 —— 顺序跟 admin 一致（青光先起来，闸门后合拢）
     granted.value = true
@@ -325,8 +368,8 @@ async function submit() {
     tab.value = 'login'
     way.value = 'phone'
   } catch (err) {
-    // 后端的 message 已经是人话（如"账号或密码不正确"），直接显示
-    error.value = err?.message ?? '登录失败，请稍后重试'
+    // 后端的 message 已经是人话（如"账号或密码不正确""邮箱 已存在。"），直接显示
+    error.value = err?.message ?? (tab.value === 'register' ? '注册失败，请稍后重试' : '登录失败，请稍后重试')
   } finally {
     loading.value = false
     granted.value = false

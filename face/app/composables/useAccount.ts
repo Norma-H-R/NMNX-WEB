@@ -240,6 +240,59 @@ export async function login(payload: { phone?: string, email?: string, password:
 }
 
 /**
+ * 注册（邮箱方式）—— **注册成功即登录**。
+ *
+ * 用法：
+ *   await register({ email: 'a@b.com', password: 'test123456', passwordConfirmation: 'test123456' })
+ *
+ * 边界/注意：
+ *   1. 后端要的是 **`password` + `password_confirmation`（确认密码）**，
+ *      **不是验证码** —— 我们是拿空的请求打过去、从校验错误里反推出字段的
+ *      （"邮箱 不能为空""密码 两次输入不一致"），因为接口文档没写这么细。
+ *   2. **手机号不是必填**：后端只认邮箱注册（传了手机号会被忽略）。
+ *      所以 UI 上"手机号注册"这条要么不提供、要么明确提示。
+ *   3. 成功响应里**直接带 `token`**（注册即登录）—— 所以这里把会话一并落下，
+ *      不用再让用户登录一次。
+ *   4. 失败会抛 `ApiError`：`email` 已存在（422）、两次密码不一致（422）等，
+ *      `message` 可直接显示（"邮箱 已存在。"）。
+ *
+ * @param payload 邮箱、密码、确认密码
+ * @returns 无（登录态已就位）
+ *
+ * @throws \Error  失败时抛 ApiError（code 可判断、message 可直接显示）
+ *
+ * @version 0.1.0
+ * @since 2026-10-05
+ * @todo  手机号注册（后端要先把 users.email 变成可空）
+ */
+export async function register(payload: {
+  email: string
+  password: string
+  passwordConfirmation: string
+  name?: string
+}): Promise<void> {
+  const data = await apiRequest<{ token: string, member: MemberPayload }>('/api/v1/member/register', {
+    method: 'POST',
+    body: {
+      email: payload.email,
+      password: payload.password,
+      // 后端校验的是这个字段名（下划线），别写成 passwordConfirmation
+      password_confirmation: payload.passwordConfirmation,
+      ...(payload.name ? { name: payload.name } : {}),
+    },
+  })
+
+  // 与 login() 同一套落会话顺序：先落 token 再亮登录态
+  token.value = data.token
+  expiresAt = Date.now() + SESSION_TTL
+  writeSession({ token: data.token, expiresAt, member: data.member })
+
+  applyMember(data.member)
+  logged.value = true
+  sessionReady.value = true
+}
+
+/**
  * 登出：先清本地，再尽力吊销服务端令牌。
  *
  * 顺序很重要 —— 后端没起、或网络断了的时候，用户点"退出"也必须立刻退出。
@@ -476,6 +529,8 @@ export function useAccount() {
     startClock,
     restoreSession,
     login,
+    /** 注册（邮箱方式，成功即登录）—— 后端只支持邮箱注册，见函数注释 */
+    register,
     logout,
   }
 }
