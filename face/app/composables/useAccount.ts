@@ -135,7 +135,17 @@ function writeSession(session: Session): void {
 /** 登录态：未登录 / 已登录 */
 const logged = ref(false)
 
-/** 当前令牌（不对外暴露，只在本文件的请求里用） */
+/**
+ * 当前令牌。
+ *
+ * ⚠️ 这里原来写的是"**不对外暴露**，只在本文件的请求里用" —— 那条已经不对了：
+ *    `useApi.ts` 的设计是「令牌由 useAccount 保管，**调用方拿它再传进 apiRequest**」，
+ *    不暴露的话那个设计根本没法用：任何需要登录的取数（我的博客、发帖、互动）
+ *    都只能自己去翻 localStorage 里的会话，等于把会话格式复制到各处。
+ *
+ * 所以现在**对外只读暴露**（通过 `useAccount()` 返回），外部**不要直接改它** ——
+ * 改登录态必须走 `login()` / `logout()`，否则本地会话与内存状态会不一致。
+ */
 const token = ref<string | null>(null)
 
 /** 本地会话的到期时间戳（0 = 没有会话） */
@@ -455,6 +465,14 @@ export function useAccount() {
     now,
     countdown,
     avatarUrl,
+    /**
+     * 当前令牌 —— 给**需要登录的取数**用：`apiRequest(path, { token })`。
+     *
+     * ⚠️ **只读**：不要直接赋值改登录态，那会让内存里的 token 与本地会话不一致；
+     * 登录/登出走 `login()` / `logout()`。
+     * 未登录时是 `null` —— 调用方要自己判断（不要把 null 传进请求头，会变成 "Bearer null"）。
+     */
+    token,
     startClock,
     restoreSession,
     login,
