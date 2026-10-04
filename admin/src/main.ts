@@ -23,8 +23,20 @@ import { createDiscreteApi } from 'naive-ui'
 
 import App from './App.vue'
 import router from './router'
-import { getToken } from './api/client'
-import { loadMyPermissions } from './api/permissions'
+/*
+ * ⚠️ 这里必须用 `@/` 别名，**不能**写 `./api/...`。
+ *
+ * 踩过的坑：原先写的是 `./api/permissions`，而各页面写的是 `@/api/permissions`。
+ * Vite 把这两种写法解析成了**两个模块实例** —— 于是这里拉到的 121 个权限
+ * 写进了"实例 A"，而页面通过 `hasPermission()` 读的是"实例 B"（永远是空的）。
+ * 表现就是：**刷新页面后所有权限判断都失效，按钮全部消失**，
+ * 但控制台一切正常（日志里明明有 121 个权限），极难定位。
+ *
+ * 所以：**全项目统一用 `@/` 前缀**。同一份带内存状态的模块，
+ * 两处 import 的说明符必须逐字一致。
+ */
+import { getToken } from '@/api/client'
+import { loadMyPermissions } from '@/api/permissions'
 
 const app = createApp(App)
 
@@ -77,7 +89,14 @@ window.addEventListener('nmnx:forbidden', (event) => {
 // 刷新页面后有令牌、但内存里没有权限列表（那份是登录时给的）—— 补拉一次
 if (getToken()) {
   void loadMyPermissions().catch(() => {
-    // 失败不打断启动：页面照常渲染，权限判断会退化成"看不见按钮"
+    /*
+     * 失败不打断启动：页面照常渲染，权限判断会退化成"看不见按钮"。
+     *
+     * ⚠️ 这里的静默**是有代价的**：权限拉取失败时界面只是按钮消失、没有任何提示。
+     *    以后再遇到"按钮平白不见了"，第一件事就是临时把这里换成 console.error。
+     *    （这次排查"产品页按钮不显示"，真凶其实不在这里 —— 是 import 说明符
+     *     不一致导致的两个模块实例，见文件顶部的说明。）
+     */
   })
 }
 

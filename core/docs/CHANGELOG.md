@@ -9,6 +9,157 @@
 
 ---
 
+## [0.28.0] - 2026-10-04
+
+### 新增：官方文章演示数据 `PostSeeder`
+
+按用户第 3 条要求（**"前端没有测试数据，就直接阻断、把我们的数据填进去"**）：
+官网 `face/app/pages/articles.vue` 当时还是 `PageStub` 空壳、**没有测试数据可搬**，
+所以走 (b)：直接把我们的数据填进库。
+
+实测：**12 篇（已发布 10 / 草稿 1 / 已下架 1）**，`GET /api/v1/public/posts` 返回 3506 字节 ✅
+
+**三个刻意的做法**：
+1. **三种状态都造了样本**（published / draft / hidden）—— 这样才能验证那条关键区别：
+   **后台能看到全部，官网只看得到已发布**（草稿与已下架 404）；
+2. `body_html` 走 `Support\Markdown`（**全项目唯一渲染入口**）—— 与真实写入同路径，
+   **不会出现"种子数据绕过了安全过滤"**这种只有演示环境才有的假安全；
+3. 单开一个 Seeder 而不并进 `DemoDataSeeder`：
+   那个是"大批量压测数据"（45 帖 / 40 产品 / 68 博客），面向**列表撑不撑得住**；
+   官方文章是**官网门面、精挑的少量**，混在一起会让"要清掉哪类"说不清。
+
+### 观察：与另一条任务链**没有冲突，是分工**
+
+`.git` 状态显示 28 个未提交文件可干净分成两摞（详见 `CHANGELOG` 上一轮与本轮记录）：
+
+| 归属 | 在做什么 |
+|---|---|
+| **另一条链** | **论坛 + 产品**：`Forum/Http/`、`Forum/Services/`、`Product/Http/`、`Product/Services/`（接口都实现了）+ `admin/src/api/products.ts` + `ProductView.vue` + **`face/` 的多个页面与组件**（它正是在做用户说的"网页上绑定虚拟数据"） |
+| **本链** | **文章（02 Content）**：`Content/Http/`、`Content/Models/`、`Support/Markdown.php`、`create_posts_table`、两份新文档 |
+
+⚠️ **唯一撞车风险：`core/routes/api.php`** —— 两边都要往里注册路由。
+本次它显示为本链的改动（文章 7 条路由），但**若对方接着也改这个文件，可能双向覆盖**。
+建议：**同一时间只让一条链动这个文件**，或改完立刻提交。
+
+---
+
+## [0.27.0] - 2026-10-04
+
+### 新增：文章模块（02 Content）**后端纵切** —— "后端编辑 → 前端能看到"那条链
+
+用户划界（2026-10-04）：**"文章"是通用内容模块**（官方文章可复用在这里），
+**博主走博主模块（10）**、**论坛走论坛模块（11）**。所以这条链建在 Content 上。
+
+- **表 `posts`**（`2026_10_04_130000_create_posts_table`）：官方文章。
+  字段口径与博客对齐（`body_md` 源 + `body_html` 渲染缓存、`status`、`published_at`、软删），
+  这样**文章与博客的前端详情页可以复用同一个渲染组件**。
+  ⚠️ `author_id` 指向 **`admins`**（官方的人）而不是会员——文章是官方发布的。
+- **模型 `Post`**（含 `isPublished()`、`author()`）。
+- **后台写**：`AdminPostController` —— 列表（**含草稿与已下架**，这点与公开读的关键区别）、
+  新建、编辑、发布/撤稿、删除。**每条路由都挂了 `permission:`**：
+  ```
+  GET    /admin/posts                 permission:article.read
+  POST   /admin/posts                 permission:article.create
+  PATCH  /admin/posts/{post}          permission:article.edit
+  POST   /admin/posts/{post}/publish  permission:article.publish   ← 只有 owner
+  DELETE /admin/posts/{post}          permission:article.delete    ← 只有 owner
+  ```
+  权限**刻意分档**：写文章与"让它上线/让它消失"不是一回事（基线里 publish/delete 只有 owner）。
+- **公开读**：`PublicPostController` —— 列表（分类/标签/关键词 + 分页）与详情；
+  **只出 `published`**，草稿与已下架一律 **404**（不是 403，不泄漏"存在但你看不到"）；
+  只给已发布的 `body_html`，前端直接展示。
+
+### 新增：`Support\Markdown` —— 全项目**唯一**的 Markdown 渲染入口
+
+把渲染收敛到一处（`html_input='strip'` + `allow_unsafe_links=false` 钉死在里面）。
+**顺带解决 `security.md` 的 P1-3**：那里指出 Forum 的 `body_html` 在 `$fillable` 里却没有渲染调用，
+将来谁把请求里的 `body_html` 直接落库就绕过了过滤 —— 收敛到唯一入口后，这个隐患从"靠自觉"变成"没别的路可走"。
+
+### 新增：文档地图补齐（用户要求"文档要加"）
+
+`docs/README.md` 的**文档索引**加入 `database.md` / `permissions.md` /
+`permissions-model.md` / `security.md` / `integration-map.md`；
+并把过时的技术栈描述改正（**SQLite/Redis → MySQL 8.4 + database 驱动**）。
+
+### 验证
+
+```
+php artisan migrate     posts 表建好（1 秒）
+php artisan route:list  文章 7 条路由注册成功（5 后台 + 2 公开）
+php artisan test        67 passed（665 assertions）—— 无回归
+```
+
+### 说明 / 遗留
+
+- ⚠️ **还差两个界面**，所以"前端现在还看不到文章"：
+  后台 `ArticleView.vue`（仍是 `ModulePlaceholder` 占位壳）、官网 `face/app/pages/articles.vue`（仍是 `PageStub`）。
+  接口已就绪，接上即可 —— 已同步到 `integration-map.md`。
+- `moments`（动态）/ `announcements`（公告）两张表按规格"**别提前设计**"，本次未建。
+- 另一条任务链**也在加产品/论坛的公开接口**（`PublicProductController` 已注册）——
+  说明它们同样在做"关联"，与本次改动无冲突。
+
+---
+
+## [0.26.0] - 2026-10-04
+
+### 新增：一次完整的安全审查（两路并行，**只读不改**）
+
+新增 **`docs/security.md`** —— 按「确认安全 / 有风险 / 确认漏洞」三档，
+每条附文件路径 + 行号 + 代码片段。结论：
+
+| 维度 | 结论 |
+|---|---|
+| **SQL 注入** | ✅ **干净** —— 全仓仅 6 处原始 SQL 全部安全；**没有列名注入面**（所有 `orderBy` 列名都是硬编码，不存在 `orderBy($request->input('sort'))`）；无 `$request->all()` 入库；无裸 SQL 执行 |
+| **提权** | 🔴 **1 条可直接利用**（P0-1） |
+| **XSS** | 🔴 **前端 1 处确认**（P0-2）；后端 Markdown 渲染配置**正确**（显式 `html_input='strip'` + `allow_unsafe_links=false`） |
+| **越权 IDOR** | ✅ 当前安全（`assertOwner` 到位），但**没有安全网**（P1-1） |
+| **限流** | 🟠 写接口几乎都没挂（P1-2） |
+
+**两条 P0**：
+1. **`routes/api.php:158-166` 六条 RBAC 写接口漏挂 `permission:`** ——
+   任何 `auth:admin` 令牌都能 `PATCH /admin/roles/{自己的角色}` 把自己改成超级管理员
+   （`RbacService::updateRole` 只挡 owner，其余角色随便改，写完 `flush()` 下一个请求即生效）。
+   **这是当前就能打的，不是"将来可能"。**
+2. **`face/app/components/comment/CommentNode.vue:59` 用 `v-html` 消费未过滤的评论文本** ——
+   后端**当纯文本存是对的**，前端却喂给 `v-html` → 任意会员发 `<img src=x onerror=…>` 即可存储型 XSS。
+
+**⚠️ 按用户决定：这些留到项目最后统一修**（2026-10-04 明确）。文档里为此写明**两条铁律级底线**：
+- **任何对外发布（真实用户能访问）之前，P0 必须清零** —— 现在没入口 ≠ 永远没有；
+- **P1-1 的"结构性风险"要边做边守**：它防的是"将来某一次正常编码"
+  （新增带 `{模型}` 的写接口，忘了写归属判断就是 IDOR，而**光看路由文件看不出来**）。
+
+### 新增：自媒体模块（15）规格补全（占位骨架 → 可落地设计）
+
+`docs/modules/15-media.md` 从"只有三行待办"补成完整设计。按用户明确的定位
+（**关联微信公众号 / 小程序，后续 Telegram；是很大的宣传模块；以后要挂用户表**），定死九条决策，其中最关键的四条：
+
+1. **平台是"驱动式"的** —— 加 Telegram 只加一个 driver，**不动任何表**
+   （同一招在博客/论坛接过 `comments`/`reactions` 时验证过：论坛接入**一行结构都没改**）；
+2. **关注者不是会员，也永远不因为"关注了"获得任何权限** —— 权限唯一主体仍是 `users` 总表（安全红线）；
+3. **挂用户表的方式**：`media_followers.user_id` **可空** + 三种绑定（unionid 自动 / 扫码 ticket / 手机号），
+   并且**不设唯一约束**（同一人可关注服务号+订阅号）；
+4. **微信回调必须幂等**（微信会重发同一消息）→ `platform_msg_id` 唯一 + 请求里只落库、重活交队列。
+
+同时定了 4 张表、3 组接口（平台回调 / 后台管理 / 会员绑定）与待办。
+
+### 新增：前后端关联对照表 `docs/integration-map.md`
+
+把 `face` 与 `admin` 的**每个页面**对照到「该打的接口 / 依赖的表 / 当前状态」，
+并标出**模块↔模块**的关联现状。核心发现：
+- **🟡 "半通"是最危险的状态** —— 博客的后端接口**实测已经能出数（200 / 11.6KB）**，
+  但官网 `face` 还在吃 `useBlog.ts` 的假数据。看起来在跑，其实不是真数据；
+- 官网**全部页面**还是 🟡/⛔（论坛、产品的接口未实现，表与 45+40 条数据已就绪）；
+- 后台 `BlogView` ✅、`PermissionManager`/`RolePermissionPanel` ✅，
+  其余（论坛/产品/审计/统计/系统…）仍是 🧱 占位壳，**`UserView` 还在吃 `mock/users.ts`**。
+
+### 说明
+
+- 本轮**没有写功能代码** —— 按用户"先把修 bug 记进文档留到最后"与
+  "先对比前后端、把该关联的关联上"的要求，产出的是三份文档（安全 / 自媒体设计 / 关联清单）。
+- 三份新文档**尚未加入 `docs/README.md` 的文档地图**，下次一并补。
+
+---
+
 ## [0.25.0] - 2026-10-04 —— **整合发布：首次推送 GitHub（`v0.1.0`）**
 
 ### 本次做了什么（整合，不是新功能）
@@ -52,6 +203,173 @@ git status                  未提交清零
 而对方的一条迁移（`2026_10_04_120000_add_user_id_to_blog_attachments`）在我这轮中途凭空出现。
 本次**侥幸无损失**（对方随后重写回来了），但这说明：
 **同一时间只应让一条链动手**；且**每次动完就提交** —— 未提交的覆盖是永久丢失。
+
+---
+
+## [0.26.0] - 2026-10-04
+
+### 新增：论坛端到端（模块 11 R13 / R19）+ 文章与公告管理页（模块 02）
+
+**论坛（后端 + 前端，从零到跑通）**
+
+- `Forum/Services/ForumService.php`（新）—— 版块、帖子列表、详情、发帖/编辑/软删、
+  置顶、出参。列表**排序固定**：`is_pinned` 优先 + `COALESCE(last_reply_at, created_at) DESC`
+- `Forum/Http/Controllers/`：`PublicForumController` / `MemberForumController` /
+  `AdminForumController`（三个都是新文件）
+- `Forum/Http/Requests/PostRequest.php`（新）—— 编辑时 `board_id` 是 **`prohibited`**
+  （换版块要同时维护两个版块的计数，且会断掉原版块的讨论上下文；
+  真要移动是后台的 `forum.post.move`）
+- 10 条路由；后台 4 条分别挂 `forum.read` / `forum.post.pin` / `forum.post.delete`
+- `admin/src/api/forum.ts` + `views/admin/ForumView.vue`（9 行占位壳 → 完整管理页）
+
+**文章 / 公告（前端）**
+
+- 调查时发现 **Content 模块后端已经就绪**（另一条链做的），**只差前端**
+- `admin/src/api/posts.ts`（新）
+- `components/admin/PostManager.vue`（新）—— **一个组件服务两个页面**：
+  文章与公告在 core 里本来就是同一个模块（Content），只用 `category` 区分用途。
+  写两份的话加一个字段要改两处，两边很快会长得不一样
+- `ArticleView.vue` / `NoticeView.vue` → 从占位壳变成 wrapper
+
+### 补掉两个后端缺口（都是"前端要用、但后端没有"）
+
+1. **`GET /api/v1/admin/posts/{id}` 原先不存在**（`AdminPostController::show` 是补的）。
+   `present()` 不含 `body_html` / `body_md`，所以后台拿到列表后**无法编辑正文** ——
+   编辑器只能空白打开，用户一保存就把文章内容清空。这是最致命的缺口。
+   补法用**数组联合**（`+`），不动原有形状。
+2. **`index` 增加 `category` 筛选**。文章与公告同模块、只靠 `category` 区分用途，
+   没有这个筛选时公告页只能拉全量再前端过滤 —— 而列表**是分页的**，
+   前端过滤会把"这一页恰好有几条公告"当成"一共就这几条"，所有分页数字都是错的。
+
+### 一个刻意的设计（已写进代码注释，防止后来者"顺手改掉"）
+
+**"改内容"与"改可见性"在前端也必须是两个独立动作**：
+- 编辑表单里**没有 status 字段**；发布 / 撤稿走列表上的独立按钮
+- 因为后端两条路由的权限点不同：
+  `PATCH /posts/{id}` → `article.edit`；`POST /posts/{id}/publish` → `article.publish`
+  （**基线里只有 owner 有**）
+- 若表单能直接改 status，就等于让只有 `article.edit` 的人**绕过发布权限**
+
+### 验证
+
+```
+php artisan route:list --path=forum -v
+   → 10 条路由；EnsurePermission:forum.read / forum.post.pin / forum.post.delete 正确挂载
+
+浏览器实测（真实登录 root，不是塞令牌）：
+  论坛 /admin/forum      20 行，「共 45 帖」；详情 / 置顶 / 删除 三个按钮齐全；
+                         首行为置顶帖 → 按钮显示「取消置顶」（逻辑正确）；
+                         **没有"新建"**（论坛帖子是会员 UGC，后台不建帖）
+  公告 /admin/notices     4 行，「共 4 篇」—— 与接口 ?category=notice 的 total 一致；
+                         首行 category=notice、状态已发布 → 按钮显示「撤稿」（逻辑正确）
+  接口 /api/v1/admin/posts?per_page=1        → total=12
+       /api/v1/admin/posts?category=notice   → total=4（分类筛选生效）
+
+npm run build → ✓ built（type-check 通过，0 error；oxlint 0 warning）
+```
+
+### ⚠️ 关于"并发改同一仓库"（回应 0.25.0 的警告）
+
+0.25.0（整合发布那条）记过一次**双向静默覆盖**，并建议"同时只让一条链动手、
+每次动完就提交"。本轮开工前与收尾时各核对了一次受影响文件，**结果：本轮改动完好**
+（`Forum/` 7 个文件、`PostManager.vue`、`api/forum.ts`、`api/posts.ts` 均在）。
+
+但要注意：**本轮的改动尚未提交**。按 0.25.0 的结论，"未提交的覆盖是永久丢失" ——
+建议下一次动手前先把这条链提交。
+
+### ⚠️ 还没做的
+
+1. **审计 / 自媒体 / 概览**：`AuditView` / `MediaView` / `OverviewView` 仍是占位壳 ——
+   后端**没有对应的表**（`05-audit.md` 有规格但未实现；`15-media.md` / `17-stats.md`
+   本身还是占位骨架）。按铁律 4（页面吃 mock = 没做完），没有铺假页面
+2. 论坛后台"下架"（缺权限点）；产品的"对外可见开关"（缺字段）
+3. `POST /api/v1/member/uploads`；测试
+
+---
+
+## [0.25.0] - 2026-10-04
+
+### 新增：产品模块端到端（模块 14 R16）+ 后台产品管理页
+
+**后端**
+- `Product/Services/ProductService.php`（新）—— 公开列表/详情（**不分页**，官网展示用）、
+  后台分页列表、增删改、出参形状
+- `Product/Http/Controllers/AdminProductController.php`（新）—— **完整 CRUD**。
+  这是本模块与博客/论坛后台最大的不同：那两个是 UGC，后台只做审核 + 下架；
+  产品是**官方内容**，本来就只有后台在维护，所以增删改都得有
+- `Product/Http/Controllers/PublicProductController.php`（新）
+- `Product/Http/Requests/ProductRequest.php`（新）—— 新建与编辑**共用一套规则**，
+  靠 `$this->isMethod('POST')` 决定 `name` 是必填还是可选（拆成两个类必然漂移）
+- 7 条路由，后台每条都挂 `permission:product.*`
+
+**前端**
+- `admin/src/api/products.ts`（新）
+- `admin/src/views/admin/ProductView.vue` —— 从 **9 行占位壳**变成完整管理页：
+  列表（分页/筛选）+ 新建 / 修改（弹窗表单）+ 详情（弹窗）+ 删除（二次确认）
+
+### 修复：一个影响**所有页面**的严重 bug（`main.ts` 的 import 说明符）
+
+**症状**：刷新页面后，所有受权限控制的按钮**全部消失**（博客的「下架」、
+产品的「新建 / 修改 / 删除」），而控制台一切正常 —— 日志里明明有 121 个权限。
+
+**根因**：同一个模块被解析成了**两个实例**。
+
+```
+main.ts     import { ... } from './api/permissions'    ← 相对路径
+各页面       import { ... } from '@/api/permissions'    ← 别名
+```
+
+Vite 把这两种写法当成两个模块。于是 `main.ts` 拉到 121 个权限后写进了"实例 A"，
+而页面通过 `hasPermission()` 读的是"实例 B"（永远是空的）。
+`main.ts` 里那句注释说「刷新页面后会补拉一次」—— **拉是拉了，但拉到了另一个实例，等于没拉**。
+
+**修复**：全项目统一用 `@/` 前缀，并在 `main.ts` 顶部写明了原因，防止再犯。
+
+**排查手法（值得记下来）**：
+
+```
+1. 先怀疑"时机"（权限加载晚于渲染）→ 加日志
+2. 发现 main.ts 打印 121、组件里打印 0 → 才锁定"两个实例"
+3. 关键一步是在组件里打印 myPermissions.value.length，而不是只看 main.ts 的日志
+```
+
+### 验证
+
+```
+php artisan route:list --path=products -v
+   → 7 条路由；EnsurePermission:product.read/create/edit/delete 全部正确挂载
+
+GET /api/v1/public/products
+   → 200，40 个产品
+GET /api/v1/admin/products?keyword=EA
+   → 200，total=1，status_label="稳定版"（中文映射生效）
+GET /api/v1/admin/me/permissions
+   → 200，121 个 key，含全部 6 个 product.*
+
+浏览器实测（修复后）：
+   产品页 20 行；「新建产品」出现；每行有「详情 / 修改 / 删除」
+   侧栏「产品」高亮正确（手写菜单）
+   分页显示「共 40 个」、2 页
+
+npm run build → ✓ built（type-check 通过，0 error；oxlint 0 warning）
+```
+
+### 文档：补上铁律 2 的欠账
+
+- **`11-forum.md`**：654 字节占位 → **完整规格**（职责 / 关键决策 / 接口清单 / 数据表 / 待办），
+  内容从已落地的表结构与模型反推
+- **`14-product.md`**：614 字节占位 → **完整规格**，同上
+- 两份都写明了"表先行、文档后补"的顺序问题 —— 如实记录，不再重犯
+
+### ⚠️ 还没做的
+
+1. **论坛的接口与前端页面**（表、模型、45 帖演示数据都已就绪，缺 Service + 接口 + 页面）；
+2. `11-forum.md` 里记的一个待定项：**后台"下架帖子"缺对应权限点** ——
+   权限目录里没有 `forum.post.hide`，而拿 `forum.post.edit` 顶替会 403（那个基线只有 owner 有）；
+3. `14-product.md` 里记的一个待定项：**产品是否需要"对外可见开关"** ——
+   当前表结构没有；`status` 是产品阶段，**不能顶替**（那是"成熟度"不是"是否展示"）；
+4. **文章 / 公告 / 审计 / 自媒体：后端表都没有**，做不了端到端（`first` 文件夹也不存在）；
+5. `POST /api/v1/member/uploads`；测试。
 
 ---
 

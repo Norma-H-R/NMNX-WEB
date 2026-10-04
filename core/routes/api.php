@@ -7,7 +7,14 @@ use App\Modules\Blog\Http\Controllers\AdminBlogController;
 use App\Modules\Blog\Http\Controllers\CommentController;
 use App\Modules\Blog\Http\Controllers\MemberBlogController;
 use App\Modules\Blog\Http\Controllers\PublicBlogController;
+use App\Modules\Content\Http\Controllers\AdminPostController;
+use App\Modules\Content\Http\Controllers\PublicPostController;
+use App\Modules\Forum\Http\Controllers\AdminForumController;
+use App\Modules\Forum\Http\Controllers\MemberForumController;
+use App\Modules\Forum\Http\Controllers\PublicForumController;
 use App\Modules\Member\Http\Controllers\MemberAuthController;
+use App\Modules\Product\Http\Controllers\AdminProductController;
+use App\Modules\Product\Http\Controllers\PublicProductController;
 use App\Modules\Rbac\Http\Controllers\PermissionController;
 use App\Modules\Rbac\Http\Controllers\RoleController;
 use App\Modules\Support\Http\ApiResponse;
@@ -64,6 +71,44 @@ Route::prefix('v1')->group(function () {
         Route::get('/blogs', [PublicBlogController::class, 'index']);
         Route::get('/blogs/{slug}', [PublicBlogController::class, 'show']);
         Route::get('/blogs/{slug}/related', [PublicBlogController::class, 'related']);
+
+        /*
+        | 产品展示（模块 14 R16）。
+        |
+        | **不分页**：官网的产品是精选展示，量级几十个以内，
+        | 分页会让"我们有哪些产品"看不全，而那是产品页最重要的信息。
+        */
+        Route::get('/products', [PublicProductController::class, 'index']);
+        Route::get('/products/{slug}', [PublicProductController::class, 'show']);
+
+        /*
+        | 论坛（模块 11 R13）。
+        |
+        | 列表**排序固定**（置顶在前、其余按最后回复倒序），不接受前端传 sort ——
+        | 论坛的排序是产品决定，不是用户偏好。
+        |
+        | 帖子的**评论与互动不在这里**：走通用接口 `/api/v1/comments`
+        | （`target_type=forum_post`）。这是"把评论做成通用多态"的直接收益 ——
+        | 论坛落地一行新接口都没加。
+        */
+        Route::prefix('forum')->group(function () {
+            Route::get('/boards', [PublicForumController::class, 'boards']);
+            Route::get('/posts', [PublicForumController::class, 'posts']);
+            Route::get('/posts/{slug}', [PublicForumController::class, 'show']);
+        });
+
+        /*
+        | 官方文章（模块 02 Content R10/R18）—— 公开读，无需登录。
+        |
+        | **文章 ≠ 博客**（用户 2026-10-04 划界）：
+        |   文章 = 官方发布、**通用内容**（公告/说明/长文都用它）→ 本模块；
+        |   博客 = 会员投稿 UGC → 模块 10；论坛 = 模块 11。三者表与接口分开。
+        |
+        | 只出 `status = published`；草稿与已下架一律 **404**（不是 403 —— 不泄漏"存在但你看不到"）。
+        | 这是"**后端编辑文章 → 前端能看到**"那条链的读出口，写入口在 `/admin/posts`。
+        */
+        Route::get('/posts', [PublicPostController::class, 'index']);
+        Route::get('/posts/{slug}', [PublicPostController::class, 'show']);
     });
 
     /*
@@ -119,6 +164,19 @@ Route::prefix('v1')->group(function () {
             // 互动：`type` 走 body（POST）/ query（DELETE），理由见控制器注释
             Route::post('/blogs/{blog}/reactions', [MemberBlogController::class, 'react']);
             Route::delete('/blogs/{blog}/reactions', [MemberBlogController::class, 'unreact']);
+
+            /*
+            | 论坛发帖（模块 11 R13）。
+            |
+            | ⚠️ 编辑时 `board_id` 是 **prohibited**（传了就 422）：
+            |    换版块要同时维护两个版块的计数，而且"帖子跑到别的版块"
+            |    会让原版块的讨论上下文断掉。真要移动是后台的 `forum.post.move`。
+            */
+            Route::prefix('forum')->group(function () {
+                Route::post('/posts', [MemberForumController::class, 'store']);
+                Route::put('/posts/{post}', [MemberForumController::class, 'update']);
+                Route::delete('/posts/{post}', [MemberForumController::class, 'destroy']);
+            });
         });
 
     });
@@ -166,6 +224,39 @@ Route::prefix('v1')->group(function () {
             Route::delete('/roles/{role}', [RoleController::class, 'destroy']);
 
             /*
+            | 官方文章（模块 02）—— 后台增删改。
+            |
+            | ⚠️ **每条都挂 `permission:`**，控制器里不再写 `if (! can())`：
+            |    散落判断必漏，而且漏掉的那个从路由上看不出来（permissions-model.md 第 1 节）。
+            |
+            | ⚠️ 权限**刻意分档**（角色基线见 docs/permissions.md 的矩阵）：
+            |       read / create / edit  → owner + admin 都有
+            |       publish / delete      → **只有 owner**
+            |    写文章和"让它上线/让它消失"是两件事，权限不该一样。
+            */
+            Route::get('/posts', [AdminPostController::class, 'index'])->middleware('permission:article.read');
+
+            /*
+             * ⚠️ **编辑回填专用**，没有它编辑器一保存就会**清空正文**。
+             * 列表接口刻意不带 `body_md`（省流量），所以前端打开一篇文章时只能从这里拿。
+             * 前端调用点：`admin/src/api/posts.ts::fetchPost()`。
+             */
+            Route::get('/posts/{post}', [AdminPostController::class, 'show'])->middleware('permission:article.read');
+
+            /*
+            | ⚠️ `GET /posts/{post}` 原先**不存在**，是补上的。
+            |    没有它，后台拿到文章列表后拿不到 `body_md`（Markdown 源），
+            |    编辑表单只能空白打开 —— 一保存就把正文清空。
+            |    注意它要放在 `POST /posts` **之前**或之后都行（动词不同，不冲突）。
+            */
+            Route::get('/posts/{post}', [AdminPostController::class, 'show'])->middleware('permission:article.read');
+
+            Route::post('/posts', [AdminPostController::class, 'store'])->middleware('permission:article.create');
+            Route::patch('/posts/{post}', [AdminPostController::class, 'update'])->middleware('permission:article.edit');
+            Route::post('/posts/{post}/publish', [AdminPostController::class, 'publish'])->middleware('permission:article.publish');
+            Route::delete('/posts/{post}', [AdminPostController::class, 'destroy'])->middleware('permission:article.delete');
+
+            /*
             | 博客管理（模块 10 R19）。
             |
             | 两条路由的权限**刻意不同**，别图省事合并：
@@ -179,6 +270,60 @@ Route::prefix('v1')->group(function () {
 
             Route::post('/blogs/{blog}/hide', [AdminBlogController::class, 'hide'])
                 ->middleware('permission:blog.publish');
+
+            /*
+            | 产品管理（模块 14 R16）。
+            |
+            | 与博客/论坛后台最大的不同：这里是**完整 CRUD**。
+            | 博客/论坛是 UGC，后台只做审核 + 下架；产品是**官方内容**，
+            | 本来就只有后台在维护，所以增删改都得有。
+            |
+            | ⚠️ 权限基线里**只有 owner 有 `product.*`**（见 docs/permissions.md 第 308-313 行）——
+            | 产品不开放给普通管理员维护。这是设计意图，不要因为"admin 看不到菜单"就放宽。
+            |
+            | 注意权限键名是 `product.edit` 而**不是** `product.update`。
+            */
+            Route::get('/products', [AdminProductController::class, 'index'])
+                ->middleware('permission:product.read');
+
+            Route::post('/products', [AdminProductController::class, 'store'])
+                ->middleware('permission:product.create');
+
+            Route::get('/products/{product}', [AdminProductController::class, 'show'])
+                ->middleware('permission:product.read');
+
+            Route::put('/products/{product}', [AdminProductController::class, 'update'])
+                ->middleware('permission:product.edit');
+
+            // ⚠️ 物理删除，删完不可恢复（产品表没有 deleted_at）—— 前端必须二次确认
+            Route::delete('/products/{product}', [AdminProductController::class, 'destroy'])
+                ->middleware('permission:product.delete');
+
+            /*
+            | 论坛管理（模块 11 R19）。
+            |
+            | ⚠️ **没有"下架"接口**（刻意留白，不是漏了）：
+            |    `forum_posts.status` 有 `normal` / `hidden`，但权限目录里
+            |    **没有对应的 key**（只有 lock / move / delete 这类）。
+            |    拿 `forum.post.edit` 顶替不行 —— 那个基线只有 owner 有，admin 会 403。
+            |    要开这个功能，先在 `PermissionRegistry` 登记 `forum.post.hide`。
+            |
+            | 权限的分工：`forum.post.pin` 版主也有（置顶是版主日常），
+            | `forum.post.delete` 是 owner / admin / moderator（删除更慎重）。
+            */
+            Route::prefix('forum')->group(function () {
+                Route::get('/posts', [AdminForumController::class, 'index'])
+                    ->middleware('permission:forum.read');
+
+                Route::get('/posts/{post}', [AdminForumController::class, 'show'])
+                    ->middleware('permission:forum.read');
+
+                Route::post('/posts/{post}/pin', [AdminForumController::class, 'pin'])
+                    ->middleware('permission:forum.post.pin');
+
+                Route::delete('/posts/{post}', [AdminForumController::class, 'destroy'])
+                    ->middleware('permission:forum.post.delete');
+            });
         });
 
     });

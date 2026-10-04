@@ -88,6 +88,16 @@ const { logged, sessionReady, user, countdown, now, avatarUrl, startClock, resto
 // 只有系统公告走这里 —— 博客 / 论坛的回复刻意不在页头提示，要进个人中心才看得到。
 const { unreadAnnouncements, unreadReplies, loadRead } = useNotices()
 
+// 吸顶标题：真正显示它的是这里（top bar），状态由详情页的 <StickyTitle> 写进来
+const { text: stickyText, shown: stickyShown } = useStickyTitle()
+
+/** 逐字翻入用。过长就截断 —— 拆成 span 之后 text-overflow 就失效了 */
+const stickyChars = computed(() => {
+  const all = Array.from(stickyText.value)
+
+  return all.length > 24 ? [...all.slice(0, 24), '…'] : all
+})
+
 // 已读状态在 localStorage，服务端读不到；等客户端读完再决定要不要出红点，
 // 否则服务端渲染成"有红点"、客户端变成"没有"，直接撞 hydration
 const noticeReady = ref(false)
@@ -271,6 +281,21 @@ onBeforeUnmount(() => {
         </svg>
         <span class="brand__name">南门拈星</span>
       </a>
+
+      <!--
+        吸顶标题槽位：详情页滚过头之后，原标题在这里**逐字翻上来**。
+        v-if 而不是 v-show —— 需要每次重新挂载，让逐字动画的 delay 从头算一遍。
+      -->
+      <Transition name="hdrTitle">
+        <div v-if="stickyShown && stickyText" class="hdr__title" aria-hidden="true">
+          <span
+            v-for="(ch, i) in stickyChars"
+            :key="`${i}-${ch}`"
+            class="hdr__ch"
+            :style="{ '--i': i }"
+          >{{ ch }}</span>
+        </div>
+      </Transition>
 
       <nav class="nav">
         <a
@@ -827,6 +852,73 @@ onBeforeUnmount(() => {
   .me:hover .me__btn,
   .me:focus-within .me__btn {
     transform: none;
+  }
+}
+/* ---------------------------- 吸顶标题（top bar 里那一格） ---------------------------- */
+.hdr__title {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  /* 和品牌之间拉一条细线分隔 */
+  margin-left: clamp(12px, 1.8vw, 26px);
+  padding-left: clamp(12px, 1.8vw, 26px);
+  border-left: 1px solid var(--line);
+  /* 逐字翻上来时，超出的部分靠这里裁掉 —— 这就是"翻滚"的关键 */
+  overflow: hidden;
+}
+
+.hdr__ch {
+  display: inline-block;
+  /* 起始在下面一行之外，被 .hdr__title 裁掉 */
+  translate: 0 115%;
+  opacity: 0;
+  /* 用 animation 而不是 transition：v-if 重建时要自动跑一遍 */
+  animation: hdrChUp 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation-delay: calc(var(--i) * 26ms);
+
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.6;
+  color: var(--text-dim);
+  white-space: pre;
+}
+
+@keyframes hdrChUp {
+  to {
+    translate: 0 0;
+    opacity: 1;
+  }
+}
+
+/* 整条的进出：淡入 + 从上方一点点滑下 */
+.hdrTitle-enter-active,
+.hdrTitle-leave-active {
+  transition: opacity 0.3s var(--ease), translate 0.4s var(--ease);
+}
+
+.hdrTitle-enter-from,
+.hdrTitle-leave-to {
+  opacity: 0;
+  translate: 0 -6px;
+}
+
+/* 窄屏导航会挤成两行，标题直接不显示 */
+@media (max-width: 860px) {
+  .hdr__title {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hdr__ch {
+    animation: none;
+    translate: 0 0;
+    opacity: 1;
+  }
+
+  .hdrTitle-enter-active,
+  .hdrTitle-leave-active {
+    transition: none;
   }
 }
 </style>

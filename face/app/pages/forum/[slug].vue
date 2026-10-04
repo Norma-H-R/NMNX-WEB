@@ -47,6 +47,9 @@ useHead(() => ({
   <section class="section">
     <BackFab fallback="/forum" label="返回论坛" />
 
+    <!-- 原标题滚出页头之后，这条会逐字翻上来 -->
+    <StickyTitle v-if="post" :text="post.title" />
+
     <div class="container">
       <template v-if="post">
         <nav class="crumb">
@@ -61,7 +64,7 @@ useHead(() => ({
         </nav>
 
         <header class="head">
-          <h1 class="title">
+          <h1 id="page-title" class="title">
             <span v-if="post.pin" class="pin">置顶</span>
             {{ post.title }}
           </h1>

@@ -56,13 +56,6 @@ onMounted(() => {
     所以关掉哪一边，另一边也不会再提示同一条。
   -->
   <NoticeStack />
-
-  <!--
-    通知调试面板 —— **临时件**。验收完删掉本行 + NoticeDebug.vue 就行，别处不用动。
-    （做在官网这边而不是 admin：要预览的就是这些官网通知组件，
-      admin 是独立项目，共享不到这些文件。）
-  -->
-  <NoticeDebug />
 </template>
 
 <style scoped>

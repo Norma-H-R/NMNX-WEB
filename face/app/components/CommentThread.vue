@@ -432,24 +432,117 @@ const replyName = computed(() => replyTo.value?.user.name ?? '')
   gap: 16px;
 }
 
+/*
+ * 子层这一格：
+ *   · gap 收小一点，同层兄弟挨近些，拐角看着更成串
+ *   · 背景补一条竖线 —— 兄弟之间有 gap，光靠主枝画不到缝里，
+ *     补上之后整条线才连贯（x 取 -22px，和 .th__kids 的主枝同一条竖线）
+ */
 .ct.is-kids .ct__list {
   gap: 14px;
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.19) 0 1.5px,
+    transparent 1.5px
+  );
+  background-position: -22px 0;
+  background-repeat: repeat-y;
 }
 
 /*
- * 线程线画在"子树容器"上，而不是每条评论上 ——
- * 这样它天然把"这条评论的所有后代"框在一起，子层再画自己的线，一层套一层。
+ * 最后一条**不做特殊处理**（试过"去掉横线只留竖线"，那样它会变成没接上的孤儿）。
+ * 拖尾靠两件事解决：
+ *   · 主枝自己有底部的渐隐（`::before` 那条 linear-gradient）
+ *   · 最后一条的拐角照常画，视觉上终止在这条评论上
+ */
+
+/*
+ * 连接线：**主枝 + 半圆拐角**，做成 git 提交图那种勾连感。
+ *
+ *   主枝   画在"子树容器"上（伪元素，不是 border）——
+ *          因为要给它一个**底部淡出**，border 做不到。
+ *          线到末梢自己淡掉，而不是一刀切到底，这是 git 图的味道。
+ *   半圆   画在**每一条直接子评论**上：左上角用一个 border-radius 弯一下，
+ *          看着就像从主枝上分出来的一支。这一笔是"互相勾连"的关键 ——
+ *          只用直线的话，看着就是几根竖条平行摆着，没有"接上"的感觉。
+ *
+ * 选择器用 `.ct__list > .th` 限死**直接子级**：
+ * 递归下去还有更深的 .th，那些归它们自己那层容器管，
+ * 用普通后代选择器会一路匹配到底、重复画线。
+ */
+/*
+ * 几何关系（改之前先把数对上，不然拐角接不上）：
+ *
+ *   .th__kids 的内容区左边缘 = 主枝往右 22px（padding-left）
+ *   主枝本身在 `left: 0`，也就是内容区的左侧 -22px
+ *   拐角要**从主枝出发**，所以它的 left 必须是 -22px（= 主枝的 x）
+ *
+ * 拐角盒子比主枝宽一点（24px）再右拐，落到内容首行 ——
+ * 大半径 + 右下都留直线段，弧线才**从主干里长出来**，而不是看着挂在旁边。
  */
 .th__kids {
   position: relative;
   margin: 10px 0 0 30px;
-  padding-left: 14px;
-  border-left: 2px solid var(--line);
-  transition: border-color 0.3s var(--ease);
+  padding-left: 22px;
 }
 
-.th__kids:hover {
-  border-left-color: rgba(110, 231, 255, 0.35);
+/* 主枝 */
+.th__kids::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  /*
+   * 顶端从 8px 起画，不是 0：
+   * 第一条子评论的拐角也在 top: 0 附近，两个起点重合会在交汇处叠出粗一截。
+   * 往下让 8px，让拐角自己接上去，接口才干净。
+   */
+  top: 8px;
+  bottom: 0;
+  width: 1.5px;
+  /* 比 --line（7% 白）明显一档：线要是和背景一样淡，
+     那"勾连"就白做了 —— 用户要能一眼看出谁挂在谁下面 */
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.17) 68%, transparent);
+  transition: background 0.35s var(--ease);
+}
+
+.th__kids:hover::before {
+  background: linear-gradient(180deg, rgba(110, 231, 255, 0.42) 68%, transparent);
+}
+
+/* 半圆拐角：每条直接子评论一枚 */
+.th__kids .ct__list > .th {
+  position: relative;
+}
+
+/*
+ * 拐角的画法：一个 24×16 的盒子，只留**左边 + 下边**两条线，
+ * 左下角用大半径拐弯 —— 于是它就是一段"从上方下来、向右拐出去"的弧。
+ *
+ * 几个数值是配套的，动一个要回头看其它：
+ *   left   -22px   贴在主枝上（和上面注释里的几何关系一致）
+ *   width   24px   比到内容的距离 22px 多 2px，弧尾能真正挨上内容
+ *   height  16px   短一点，弧线更快拐平，看着更"顺"
+ *   radius  16px   等于高度 → 左下角是**四分之一圆**，过渡最顺滑
+ *
+ * 线宽 2px（主枝 1.5px）：拐角压在主干上，略粗一点能盖住交汇处的毛边。
+ */
+.th__kids .ct__list > .th::before {
+  content: '';
+  position: absolute;
+  left: -22px;
+  top: 0;
+  width: 24px;
+  height: 16px;
+  border-left: 2px solid rgba(255, 255, 255, 0.19);
+  border-bottom: 2px solid rgba(255, 255, 255, 0.19);
+  border-bottom-left-radius: 16px;
+  /* 下端收一点圆，避免线头看着是"剁断"的 */
+  border-bottom-right-radius: 2px;
+  transition: border-color 0.35s var(--ease);
+}
+
+.th__kids:hover .ct__list > .th::before {
+  border-color: rgba(110, 231, 255, 0.5);
 }
 
 .ct__empty {

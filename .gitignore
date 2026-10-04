@@ -16,3 +16,4 @@ Thumbs.db
 # 这条是补的：内部子项目原先各自没有 .gitignore，一次 git add -A 就被全扫进来了。==
 node_modules/
 **/node_modules/
+face/cr*.png

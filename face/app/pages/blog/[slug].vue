@@ -91,6 +91,9 @@ useHead(() => ({
     <div class="container">
       <BackFab fallback="/blog" label="全部博客" />
 
+      <!-- 原标题滚出页头之后，这条会逐字翻上来（盯的是下面那个 h1） -->
+      <StickyTitle v-if="blog" :text="blog.title" />
+
       <div v-if="blog" class="two">
         <!--
           左侧：作者悬浮卡。宽屏时 sticky 跟着滚，点进他的个人主页。
@@ -136,7 +139,7 @@ useHead(() => ({
             <span v-if="blog.status === 'draft'" class="tag tag--draft">草稿</span>
           </div>
 
-          <h1 class="title">{{ blog.title }}</h1>
+          <h1 id="page-title" class="title">{{ blog.title }}</h1>
 
           <div class="meta">
             <span class="who">{{ blog.author.name }}</span>

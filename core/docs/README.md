@@ -4,9 +4,11 @@
 两个前端（`face` 官网、`admin` 管理端）与 EA 客户端都通过这里的 API 拿数据。
 
 - 框架：Laravel 13.17 / PHP 8.4（NTS VS17 x64）
-- 数据库：开发用 SQLite（`database/database.sqlite`），后期迁 MySQL
-- 缓存：Redis（`php_redis` 扩展 6.3.0，服务端 5.0.14.1）
-- 鉴权：Sanctum Bearer 令牌（**不是** SPA Cookie 会话）
+- **数据库：MySQL 8.4**（库 `NMNX-web-Server`）。
+  2026-10-04 从 SQLite 迁过来，旧的 `database/database.sqlite` **留作备份没删**。
+  ⚠️ 库名带连字符，手写 SQL 要加反引号；迁移与列备注见 [database.md](database.md)
+- 缓存 / 队列：database 驱动（`cache` / `jobs` 表，跟着 MySQL 走）
+- 鉴权：Sanctum Bearer 令牌（**不是** SPA Cookie 会话）；授权走 `permission:` 中间件
 
 ---
 
@@ -14,9 +16,14 @@
 
 | 文档 | 内容 |
 |---|---|
-| [standards.md](standards.md) | **开发要求文档（最高约束）**。代码/注释/文档规范、版本与日期规则、提交前自检清单。**动手前必读** |
+| [standards.md](standards.md) | **开发要求文档（最高约束）**。四条铁律、代码/注释/文档规范、提交前自检清单。**动手前必读** |
 | [CHANGELOG.md](CHANGELOG.md) | **变更记录**。每次操作都要追加，四要素：新增 / 修复 / 变更 / 验证 |
 | [requirements.md](requirements.md) | **需求总清单**（带编号 `R*`，改需求说编号即可）。含"与已定设计冲突"和"待澄清"两节 |
+| [database.md](database.md) | **数据库字段字典**：逐表逐字段说明 + 维护约定（`⚠️` 标的是易踩的坑） |
+| [permissions.md](permissions.md) | **权限点总表**（121 个 / 14 组 + 角色基线矩阵）。**由 `php artisan rbac:doc` 生成，勿手改** |
+| [permissions-model.md](permissions-model.md) | 权限**落地模型**与推进计划：三层判定、提权防护表、模块推进顺序 |
+| [security.md](security.md) | **安全审查与待修清单**。⚠️ P0/P1 按用户决定「留到项目最后修」，但**对外发布前 P0 必须清零** |
+| [integration-map.md](integration-map.md) | **前后端关联对照表**：每个页面 → 该打的接口 → 依赖的表 → 当前状态。**哪些页面还没连库就看它** |
 | 本文 | 架构定位、四层守卫、模块地图、依赖方向 |
 | [modules/](modules/) | 各模块文档，固定 7 小节；`_TEMPLATE.md` 是空白模板 |
 

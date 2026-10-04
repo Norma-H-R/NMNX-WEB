@@ -131,7 +131,20 @@ function countOf(targetType: string, targetId: number): number {
     return targetId <= 6 ? 56 - targetId * 2 : (targetId % 5) + 2
   }
 
-  return targetId <= 4 ? 58 - targetId * 3 : (targetId % 12) + 3
+  // ⚠️ 论坛帖的 id 是**从 101 起**的（见 useForum 的 buildPosts），
+  // 不能像博客那样从 1 开始算 —— 之前这里写的是 `targetId <= 4`，
+  // 结果论坛帖永远走不到"给足量"那个分支，评论一直只有三五行。
+  //
+  // id 段对照（按 useForum 的版块顺序：公告 5 帖 → 求助 10 帖 → …）：
+  //   101-105  公告版
+  //   106-115  求助版 ← 《离线激活码换机器要走什么流程》是这版第 1 帖 = **106**
+  if (targetId === 106) return 100
+
+  if (targetId > 106 && targetId <= 110) return 80 - (targetId - 106) * 8
+
+  if (targetId <= 105) return 40 - (targetId - 101) * 4
+
+  return (targetId % 12) + 3
 }
 
 /**
