@@ -14,7 +14,8 @@ import RoleTag from '@/components/admin/RoleTag.vue'
 import PermissionPicker from '@/components/admin/PermissionPicker.vue'
 import RolePermissionPanel from '@/components/admin/RolePermissionPanel.vue'
 import PermissionManager from '@/components/admin/PermissionManager.vue'
-import { mockUsers } from '@/mock/users'
+import { fetchUsers, toUserRecord } from '@/api/users'
+import { onMounted } from 'vue'
 import { findRole, roles } from '@/mock/roles'
 import { TONE_COLORS, type PermissionKey, type UserRecord, type UserRole } from '@/types/user'
 
@@ -42,14 +43,46 @@ defineOptions({ name: 'admin-system-admins' })
 
 const message = useMessage()
 
+/*
+ * 名单**来自 core**（`GET /api/v1/admin/users`）——
+ * 原来是读 `@/mock/users`，现在与「用户」页同一份真数据。
+ *
+ * ⚠️ **下面是只读的**：`admins` 与 `candidates` 只负责"列出来"。
+ *    而"设为管理员 / 移除 / 改权限"这些**写操作本轮刻意没接** ——
+ *    它们是**提权**最敏感的入口（见 core/docs/security.md 第六节的 S-1/S-2/S-3），
+ *    要配独立权限点、不许改自己、不许动 owner、服务端二次确认与审计留痕。
+ *    在那之前，页面上的改动**只改本地内存**（刷新即消失，不会写库）——
+ *    这一点在下面那几个处理函数里逐条写明了。
+ */
+const allUsers = ref<UserRecord[]>([])
+const loading = ref(false)
+const loadError = ref('')
+
+async function loadUsers() {
+  loading.value = true
+  loadError.value = ''
+
+  try {
+    const result = await fetchUsers({ perPage: 50 })
+    allUsers.value = result.items.map(toUserRecord)
+  } catch (caught) {
+    allUsers.value = []
+    loadError.value = (caught as { message?: string })?.message ?? '名单加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(loadUsers)
+
 /** 管理团队：只列能进后台的管理员。版主/博主的权限走「身份权限」里的模板 */
 const admins = computed(() =>
-  mockUsers.filter((user) => user.role === 'owner' || user.role === 'admin'),
+  allUsers.value.filter((user) => user.role === 'owner' || user.role === 'admin'),
 )
 
 /** 可提升为管理员的候选人（当前还是普通用户的） */
 const candidates = computed<SelectOption[]>(() =>
-  mockUsers
+  allUsers.value
     .filter((user) => user.role === 'member')
     .map((user) => ({ label: `${user.nickname} · ${user.publicId}`, value: user.id })),
 )
@@ -74,14 +107,24 @@ const showPermissions = ref(false)
 const adding = ref(false)
 const addTargetId = ref<number | null>(null)
 
+/**
+ * "设为管理员"。
+ *
+ * ⚠️ **没有写库** —— 现在只改内存里的这一份，**刷新就没了**。
+ *    不是漏了：改身份是**提权最敏感的动作**（`core/docs/security.md` 第六节的 S-1），
+ *    要做成真接口，得先满足：独立权限点（`user.role`）、**不许改自己的角色**、
+ *    **不许动 owner**、服务层再校验一次、并留下审计。
+ *    在那之前**宁可不写**，也不做一个"看起来成功了、其实没落库"的假动作 ——
+ *    所以这里的提示明确说了"尚未落库"。
+ */
 function confirmAdd() {
-  const target = mockUsers.find((user) => user.id === addTargetId.value)
+  const target = allUsers.value.find((user) => user.id === addTargetId.value)
   if (!target) return
 
   target.role = 'admin'
   target.permissions = [...(findRole('admin')?.permissions ?? [])]
 
-  message.success(`已把「${target.nickname}」设为管理员`)
+  message.warning(`「${target.nickname}」已在界面上改为管理员 —— **尚未落库**（写接口随安全统一设计一起做）`)
   adding.value = false
   addTargetId.value = null
   openEditor(target)
@@ -122,28 +165,41 @@ function applyRoleTemplate() {
   draftPermissions.value = [...(findRole(draftRole.value)?.permissions ?? [])]
 }
 
+/**
+ * 保存（改身份 + 配个人权限）。
+ *
+ * ⚠️ **没有写库** —— 只改内存，刷新即失效。理由是这两件事都是提权入口：
+ *    改身份（S-1）与**配个人权限（S-2）**。尤其 S-2：全项目至今没有任何写
+ *    `user_permissions` 的代码，这是**第一次**要开这个口子，必须配
+ *    "不许给自己加权限 + 审计留痕"一起做（见 security.md 第六节）。
+ *    提示里明确说了"尚未落库"，不让运营误以为已经生效。
+ */
 function save() {
   const target = editing.value
   if (!target) return
 
-  // 假数据直接落在内存对象上；接后端时这里换成
-  // PATCH /api/v1/admin/users/{id} { role, permissions }
   target.role = draftRole.value
   target.permissions = [...draftPermissions.value]
 
-  message.success(
-    `已更新「${target.nickname}」：${findRole(draftRole.value)?.name ?? draftRole.value} · ${draftPermissions.value.length} 项权限`,
+  message.warning(
+    `界面上已更新「${target.nickname}」：${findRole(draftRole.value)?.name ?? draftRole.value} · ${draftPermissions.value.length} 项权限 —— **尚未落库**（写接口随安全统一设计一起做）`,
   )
   closeEditor()
 }
 
 // ── 删除 ──────────────────────────────────────────────────────────────
 
+/**
+ * 移除管理员身份。
+ *
+ * ⚠️ 同上：**没有写库**，只改内存。它是"降权"，风险比提权低一档，
+ *    但同样属于改身份，走同一条接口与同一套防护（S-1）。
+ */
 function removeAdmin(user: UserRecord) {
   user.role = 'member'
   user.permissions = []
-  // 接后端时：PATCH /api/v1/admin/users/{id} { role: 'member', permissions: [] }
-  message.success(`已移除「${user.nickname}」的管理员身份，并清空其权限`)
+
+  message.warning(`界面上已移除「${user.nickname}」的管理员身份 —— **尚未落库**（写接口随安全统一设计一起做）`)
 }
 
 const rowKey = (row: UserRecord) => row.id

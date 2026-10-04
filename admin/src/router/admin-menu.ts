@@ -94,11 +94,52 @@ export const ADMIN_MENUS: AdminMenu[] = [
     component: () => import('@/views/admin/ProductView.vue'),
   },
   {
+    /*
+     * 资格申请（测试 / 观摩）。
+     *
+     * 摆在「产品」旁边而不是塞进系统设置：它是产品域的一条**业务流**
+     * （用户申请 → 运营联系 → 发资格），不是一个配置项。
+     * 后端挂的也是 `product.read`（能看产品域即可），权限归属与位置是一致的。
+     *
+     * 页面上的红点 = 待处理申请数（`pending_count`），且**不随状态筛选变化**。
+     */
+    key: 'admin-trial',
+    path: 'trial-applications',
+    title: '资格申请',
+    icon: 'product',
+    component: () => import('@/views/admin/TrialApplicationView.vue'),
+  },
+  {
+    /*
+     * 系统设置 —— 放的是**全局的、跨模块的**东西。
+     *
+     * 判断标准不是"这个页面重不重要"，而是"它属于某一个内容模块，还是被多个模块共用"。
+     * 属于单个模块的（文章、博客、论坛…）留在侧栏一级；共用的收进这里。
+     * 这样一级菜单就是"业务模块清单"，不会被配置项越挤越长。
+     */
     key: 'admin-system',
     path: 'system',
     title: '系统设置',
     icon: 'settings',
     children: [
+      {
+        /*
+         * 全局分类与标签（横切能力，模块 0 Support）。
+         *
+         * ⚠️ 它**不是"文章的分类"** —— 文章、博客、论坛共用同一份字典，
+         *   所以放在这里（全局设置）而不是挂在文章旁边：
+         *   挂在文章下面会让人以为"改的是文章的分类"，而这个页面一改，
+         *   博客和论坛的筛选、官网的导航跟着一起变。
+         *
+         * `key` 保持 `admin-taxonomy` 不变（只改了 `path`）——
+         * 它是路由 name，也是页签的标识：改了 key，已经开着的页签就废了。
+         */
+        key: 'admin-taxonomy',
+        path: 'system/taxonomy',
+        title: '分类标签',
+        icon: 'tag',
+        component: () => import('@/views/admin/TaxonomyView.vue'),
+      },
       {
         key: 'admin-system-admins',
         path: 'system/admins',

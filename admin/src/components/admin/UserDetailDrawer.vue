@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import UserIdentity from './UserIdentity.vue'
 import StatusTag from './StatusTag.vue'
-import { getUserDetail } from '@/mock/users'
+import { fetchUserDetail, toUserDetail } from '@/api/users'
 import { permissionGroups } from '@/mock/permissions'
 import { roleNameOf } from '@/mock/roles'
 import {
@@ -10,6 +10,7 @@ import {
   LICENSE_STATUS_META,
   TONE_COLORS,
   type PermissionGroup,
+  type UserDetail as AdminUserDetail,
 } from '@/types/user'
 
 /**
@@ -32,7 +33,39 @@ const props = defineProps<{
 
 const emit = defineEmits<{ 'update:show': [value: boolean] }>()
 
-const detail = computed(() => (props.userId === null ? null : getUserDetail(props.userId)))
+/*
+ * 详情：**从接口取**（`GET /admin/users/{id}`），不再是本地假数据。
+ *
+ * 三个要点：
+ *   1. **抽屉打开时才请求**（`props.show` 为真且选中了人）—— 不然列表一渲染
+ *      就会为 20 个人各发一次详情请求，而那些请求多半没人看；
+ *   2. **`userId` 变化也要重新取**（在列表里点另一个人），所以两个都要 watch；
+ *   3. 详情接口要的是 `user.detail` 权限（比列表的 `user.read` 高一档），
+ *      **拿不到时把后端那句话显示出来**，而不是让抽屉空白 —— 空白看起来像坏了。
+ */
+const detail = ref<AdminUserDetail | null>(null)
+const loading = ref(false)
+const loadError = ref('')
+
+async function loadDetail() {
+  if (!props.show || props.userId === null) return
+
+  loading.value = true
+  loadError.value = ''
+
+  try {
+    // ⚠️ 必须过一层 `toUserDetail` 映射（见该函数注释）：
+    //    模板与 UserIdentity 用的是驼峰名，直接塞后端结构会让字段取不到（显示空白）
+    detail.value = toUserDetail(await fetchUserDetail(props.userId))
+  } catch (caught) {
+    detail.value = null
+    loadError.value = (caught as { message?: string })?.message ?? '详情加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+watch(() => [props.show, props.userId], loadDetail, { immediate: true })
 
 /**
  * 只列出"这个人真正拥有的"权限组，组内也只留已授予的项 ——
@@ -60,7 +93,17 @@ const isOwner = computed(() => detail.value?.role === 'owner')
     :auto-focus="false"
     @update:show="emit('update:show', $event)"
   >
-    <n-drawer-content v-if="detail" :native-scrollbar="false" closable>
+    <!-- 加载中：给个明确的等待态（抽屉打开后有一小段空窗，不说一声像是卡了） -->
+    <n-drawer-content v-if="loading" :native-scrollbar="false" closable>
+      <p class="state">正在读取…</p>
+    </n-drawer-content>
+
+    <!-- 失败：把后端那句话显示出来（多半是没有 `user.detail` 权限） -->
+    <n-drawer-content v-else-if="loadError" :native-scrollbar="false" closable>
+      <p class="state is-error">{{ loadError }}</p>
+    </n-drawer-content>
+
+    <n-drawer-content v-else-if="detail" :native-scrollbar="false" closable>
       <!-- ── 头部：这个人是谁 ─────────────────────────────────────── -->
       <template #header>
         <div class="head">

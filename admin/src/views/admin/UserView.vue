@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, h, ref } from 'vue'
+import { computed, h, onMounted, ref } from 'vue'
 import { NButton, type DataTableColumns, type SelectOption } from 'naive-ui'
 import UserIdentity from '@/components/admin/UserIdentity.vue'
 import RoleTag from '@/components/admin/RoleTag.vue'
 import StatusTag from '@/components/admin/StatusTag.vue'
 import NavIcon from '@/components/admin/NavIcon.vue'
 import UserDetailDrawer from '@/components/admin/UserDetailDrawer.vue'
-import { listUsers } from '@/mock/users'
+import { fetchUsers, toUserRecord } from '@/api/users'
 import { roles } from '@/mock/roles'
 import { STATUS_META, type UserRecord, type UserRole, type UserStatus } from '@/types/user'
 
@@ -14,17 +14,42 @@ import { STATUS_META, type UserRecord, type UserRole, type UserStatus } from '@/
 defineOptions({ name: 'admin-user' })
 
 /**
- * 用户模块。
+ * 用户模块 —— **数据来自 core**（`GET /api/v1/admin/users`），不再是本地假数据。
  *
- * 数据来自 src/mock/users.ts（core 的 user 表还没建）。接接口时只要把
- * listUsers() 换成真实请求，本页的渲染逻辑一行都不用改。
+ * ⚠️ **筛选与搜索仍在本页做**（不改成后端的 keyword/role 参数），原因：
+ *   本页一次只展示一页数据、筛选是即时反馈的交互，做成"每次敲一个字发一次请求"
+ *   反而更慢、也更难用。后端那几个参数留给"数据量真的很大"的场景。
+ *   代价是**只筛当前这一页** —— 数据量上来后要改成服务端筛（那时把 `fetchUsers`
+ *   的 query 接上 keyword/role/status 即可，接口已经支持）。
+ *
+ * ⚠️ 详情抽屉另走 `GET /admin/users/{id}`（要 `user.detail` 权限，比列表高一档）。
  *
  * 展示风格的统一交给三个组件：UserIdentity（头像 + 昵称 + 公开 ID + 身份徽章）
  * 和 RoleTag / StatusTag。**不要在页面里手写用户长什么样** ——
  * 那是"统一风格"这件事唯一会失控的地方。
  */
 
-const users = ref<UserRecord[]>(listUsers())
+const users = ref<UserRecord[]>([])
+const loading = ref(false)
+const loadError = ref('')
+
+/** 拉一页用户（字段映射在 api/users.ts 的 toUserRecord 里，页面拿到的就是 UserRecord） */
+async function loadUsers() {
+  loading.value = true
+  loadError.value = ''
+
+  try {
+    const result = await fetchUsers({ perPage: 50 })
+    users.value = result.items.map(toUserRecord)
+  } catch (caught) {
+    // 后端的 message 已经是人话（"没有权限"等），直接显示
+    loadError.value = (caught as { message?: string })?.message ?? '用户列表加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(loadUsers)
 
 const keyword = ref('')
 const roleFilter = ref<UserRole | null>(null)
