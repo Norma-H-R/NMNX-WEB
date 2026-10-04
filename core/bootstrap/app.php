@@ -119,6 +119,43 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'permission' => \App\Modules\Rbac\Http\Middleware\EnsurePermission::class,
         ]);
+
+        /*
+         * 安全模块（模块 0 Security）的中间件别名。
+         *
+         * ⚠️⚠️ **这里只注册别名，默认不挂到任何路由上** —— 这是刻意的。
+         *
+         *    这些中间件里有一条（`security.input`）会对**正常请求做正则匹配**，
+         *    贸然全局挂上去有把正常业务拦掉的风险（比如技术文章正文里的
+         *    代码示例带 `<script>` 字样）。所以启用顺序必须是：
+         *
+         *      ① 先按 `docs/security-module.md` 的清单逐条评估；
+         *      ② `security.headers` 最安全，可以最先全局启用；
+         *      ③ `security.input` 先只开日志观察一段时间，确认不误伤再真拦；
+         *      ④ `security.body` **绝不要挂在上传路由上**（附件走 20MB 上限，
+         *         这条是 2MB，会把上传全挡掉）；
+         *      ⑤ `security.bruteforce` 挂上之后**必须**在登录控制器里调
+         *         `SecurityService::recordLoginFailure()`，否则它永远不会锁
+         *         （详见那个方法的注释 —— 这是"挂上了却完全不生效"的典型）。
+         *
+         * 用法（启用时）：
+         *   Route::post('/login', ...)->middleware(['throttle:admin-login', 'security.bruteforce:admin']);
+         *   Route::middleware('security.input')->group(function () { …写接口… });
+         */
+        $middleware->alias([
+            'permission' => \App\Modules\Rbac\Http\Middleware\EnsurePermission::class,
+
+            // 安全响应头（最安全，可全局启用）
+            'security.headers' => \App\Modules\Security\Http\Middleware\SecurityHeaders::class,
+            // 请求体大小上限（**不要挂上传路由**）
+            'security.body' => \App\Modules\Security\Http\Middleware\EnforceBodySizeLimit::class,
+            // 可疑输入拦截（**启用前先只开日志观察**）
+            'security.input' => \App\Modules\Security\Http\Middleware\BlockSuspiciousInput::class,
+            // 恶意 UA（建议只挂写接口）
+            'security.ua' => \App\Modules\Security\Http\Middleware\BlockMaliciousUserAgent::class,
+            // 登录爆破检测（挂上后必须配套记失败，见上）
+            'security.bruteforce' => \App\Modules\Security\Http\Middleware\DetectBruteforce::class,
+        ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         // api/* 一律渲染 JSON，绝不返回 HTML 错误页，也绝不重定向。
