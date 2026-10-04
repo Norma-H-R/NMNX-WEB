@@ -12,10 +12,20 @@ declare(strict_types=1);
  * ⚠️ **文章 ≠ 博客**（用户 2026-10-04 划界）：
  *   - **文章**：官方发布、**通用内容**（公告/说明/长文都用它）→ 本模块；
  *   - **博客**：会员投稿 UGC → 模块 10 Blog；**论坛** → 模块 11 Forum。
- *   三者表与接口分开；**唯一共用**的是通用 `comments`/`reactions`（`target_type='post'`）
- *   与 Markdown 渲染那一套。
+ *   三者表与接口分开；**唯一共用**的是通用 `comments`/`reactions`（`target_type='post'`）、
+ *   全局分类与标签（`categories` / `tags` + 两张多态关联表）。
  *
- * @version 0.1.0
+ * ⚠️ **本模型没有 `category` / `tags` 字段了**（2026-10-04 结构变更）：
+ *   分类与标签**不再是本表上的列**，而是走 `categorizables` / `taggables`
+ *   多态关联（见 `Support\TaxonomyService`）。
+ *   所以读写分类标签**不能**靠 `$post->categories` 这类关联属性 ——
+ *   本模型**刻意不提供**它们：多态反查在列表页会产生 N+1，
+ *   统一由 `TaxonomyService::{categoriesOfMany,tagsOfMany}()` 批量取。
+ *
+ * ⚠️ **正文存 `body_html`（HTML），没有 `body_md` 了**：
+ *   内容由富文本编辑器（TipTap）直接产出 HTML，服务端过 `Support\Html` 消毒后落库。
+ *
+ * @version 0.2.0
  * @since   2026-10-04
  * @see     docs/modules/02-content.md
  */
@@ -46,11 +56,13 @@ final class Post extends Model
      * ⚠️ **不含 `*_count` 与 `is_pinned`**：计数由阅读逻辑维护；
      *    置顶是**编辑决策**，应当只在后台接口里由明确的字段设置，不该被批量赋值带进来。
      *
+     * ⚠️ **不含 `category` / `tags`**：那两样已经不在本表上了（见类注释）。
+     *
      * @var list<string>
      */
     protected $fillable = [
-        'slug', 'title', 'excerpt', 'body_md', 'body_html',
-        'category', 'tags', 'status', 'author_id', 'published_at',
+        'slug', 'title', 'excerpt', 'body_html',
+        'status', 'author_id', 'published_at',
     ];
 
     /**
@@ -65,7 +77,6 @@ final class Post extends Model
     protected function casts(): array
     {
         return [
-            'tags' => 'array',
             'is_pinned' => 'boolean',
             'published_at' => 'datetime',
         ];

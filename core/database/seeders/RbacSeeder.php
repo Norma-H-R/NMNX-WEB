@@ -105,7 +105,15 @@ final class RbacSeeder extends Seeder
             ],
         ],
         [
-            'title' => '公告',
+            /*
+             * 组名从「公告」改成「公告与动态」——**动态是本轮新增的一类官方内容**。
+             *
+             * 为什么把它们放**同一组**而不是给动态单开一组：
+             *   两者是同一条线上的东西 —— 都是"官方发出去给所有人看"的，
+             *   区别只在形态（公告：有展示窗口与级别；动态：一两句话）。
+             *   开新组会让"哪些是官方内容"这件事散在两处，设定角色权限时要来回找。
+             */
+            'title' => '公告与动态',
             'items' => [
                 ['key' => 'notice.read', 'label' => '查看公告', 'desc' => '浏览公告列表'],
                 ['key' => 'notice.create', 'label' => '新建公告', 'desc' => '撰写新公告'],
@@ -114,6 +122,12 @@ final class RbacSeeder extends Seeder
                 ['key' => 'notice.push', 'label' => '弹窗推送', 'desc' => '以强提醒方式推送'],
                 ['key' => 'notice.target', 'label' => '定向推送', 'desc' => '按身份或标签定向发布'],
                 ['key' => 'notice.delete', 'label' => '删除公告', 'desc' => '彻底删除公告'],
+
+                // 动态（moments）：短内容，**没有"窗口"与"推送"** —— 所以只有这四个
+                ['key' => 'moment.read', 'label' => '查看动态', 'desc' => '浏览动态流'],
+                ['key' => 'moment.create', 'label' => '发布动态', 'desc' => '发一条短动态'],
+                ['key' => 'moment.edit', 'label' => '编辑动态', 'desc' => '修改动态内容与置顶'],
+                ['key' => 'moment.delete', 'label' => '删除动态', 'desc' => '彻底删除动态'],
             ],
         ],
         [
@@ -281,6 +295,8 @@ final class RbacSeeder extends Seeder
                 'blog.read', 'blog.review',
                 'article.read', 'article.create', 'article.edit',
                 'notice.read', 'notice.create',
+                // 动态：管理员能看能发（编辑与删除留给 owner —— 已经发出去的动态改内容比较敏感）
+                'moment.read', 'moment.create',
                 'forum.read', 'forum.post.delete', 'forum.reply.delete', 'forum.report',
                 'audit.read',
             ],

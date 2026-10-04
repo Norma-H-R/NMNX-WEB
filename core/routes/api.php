@@ -9,6 +9,10 @@ use App\Modules\Blog\Http\Controllers\MemberBlogController;
 use App\Modules\Blog\Http\Controllers\PublicBlogController;
 use App\Modules\Content\Http\Controllers\AdminPostController;
 use App\Modules\Blog\Http\Controllers\PublicAuthorController;
+use App\Modules\Content\Http\Controllers\AdminAnnouncementController;
+use App\Modules\Content\Http\Controllers\AdminMomentController;
+use App\Modules\Content\Http\Controllers\PublicAnnouncementController;
+use App\Modules\Content\Http\Controllers\PublicMomentController;
 use App\Modules\Content\Http\Controllers\PublicPostController;
 use App\Modules\Forum\Http\Controllers\AdminForumController;
 use App\Modules\Forum\Http\Controllers\MemberForumController;
@@ -109,15 +113,35 @@ Route::prefix('v1')->group(function () {
         /*
         | 官方文章（模块 02 Content R10/R18）—— 公开读，无需登录。
         |
-        | **文章 ≠ 博客**（用户 2026-10-04 划界）：
-        |   文章 = 官方发布、**通用内容**（公告/说明/长文都用它）→ 本模块；
-        |   博客 = 会员投稿 UGC → 模块 10；论坛 = 模块 11。三者表与接口分开。
+        | ⚠️ **文章 / 公告 / 动态是三个东西、三张表、三套接口**
+        |    （用户 2026-10-05 定调："公告是公告，文章是文章"）。
+        |    这里曾经写着"文章 = 官方发布的通用内容（公告/说明/长文都用它）"，
+        |    那条**已作废** —— 公告借文章的分类来做，会拿不到"展示窗口"与"级别"两个能力。
+        |
+        |    · 文章 `posts`              → 本组（`/posts`）
+        |    · 公告 `announcements`      → `/announcements`（有展示窗口与级别）
+        |    · 动态 `moments`            → `/moments`（短内容，没有详情页）
+        |    · 博客 `blogs`（会员投稿）→ 模块 10；论坛 → 模块 11
         |
         | 只出 `status = published`；草稿与已下架一律 **404**（不是 403 —— 不泄漏"存在但你看不到"）。
         | 这是"**后端编辑文章 → 前端能看到**"那条链的读出口，写入口在 `/admin/posts`。
         */
         Route::get('/posts', [PublicPostController::class, 'index']);
         Route::get('/posts/{slug}', [PublicPostController::class, 'show']);
+
+        /*
+        | 公告与动态（模块 02 Content 的另外两块）—— 公开读，无需登录。
+        |
+        | ⚠️ **两条都要走模型上的 `visible()` scope**：
+        |    公告的"已发布 + 在展示窗口内"只在那一个地方实现。
+        |    两边各写一遍的话，迟早出现"列表里点得进去、详情却 404"，
+        |    或者更糟：**过期的公告还能被直接访问**（有人存了链接）。
+        */
+        Route::get('/announcements', [PublicAnnouncementController::class, 'index']);
+        Route::get('/announcements/{id}', [PublicAnnouncementController::class, 'show'])->whereNumber('id');
+
+        // 动态**没有详情接口** —— 它一两句话，列表里已经全给了（硬做只会多一个重复页面）
+        Route::get('/moments', [PublicMomentController::class, 'index']);
 
         /*
         | 分类与标签（**全局字典**，横切能力 —— 文章 / 博客 / 论坛共用同一套）。
@@ -354,6 +378,65 @@ Route::prefix('v1')->group(function () {
             Route::patch('/posts/{post}', [AdminPostController::class, 'update'])->middleware('permission:article.edit');
             Route::post('/posts/{post}/publish', [AdminPostController::class, 'publish'])->middleware('permission:article.publish');
             Route::delete('/posts/{post}', [AdminPostController::class, 'destroy'])->middleware('permission:article.delete');
+
+            /*
+            | 公告（模块 02，独立于文章 —— 见公开读那组的说明）。
+            |
+            | ⚠️ 权限点用现成的 **`notice.*`**，不是 `article.*`：
+            |    权限字典里本来就有一组「公告」（还带 `notice.push` 弹窗推送、
+            |    `notice.target` 定向推送两个文章没有的能力），
+            |    ——那组就是为它准备的，不必另造一套。
+            |
+            | ⚠️ 权限**分档**：读 / 写 / 发布 / 删除各自一个键。
+            |    "能写公告"和"能让公告上线"是两件事：前者是干活，后者是对外承诺。
+            */
+            Route::get('/announcements', [AdminAnnouncementController::class, 'index'])
+                ->middleware('permission:notice.read');
+
+            /*
+             * ⚠️ 详情**必须带正文**：编辑回填靠它。没有它编辑器只能空白打开，
+             *    运营一保存就把公告正文清空 —— 文章与博客都踩过这个坑。
+             */
+            Route::get('/announcements/{announcement}', [AdminAnnouncementController::class, 'show'])
+                ->middleware('permission:notice.read');
+
+            Route::post('/announcements', [AdminAnnouncementController::class, 'store'])
+                ->middleware('permission:notice.create');
+
+            Route::patch('/announcements/{announcement}', [AdminAnnouncementController::class, 'update'])
+                ->middleware('permission:notice.edit');
+
+            Route::post('/announcements/{announcement}/publish', [AdminAnnouncementController::class, 'publish'])
+                ->middleware('permission:notice.publish');
+
+            Route::delete('/announcements/{announcement}', [AdminAnnouncementController::class, 'destroy'])
+                ->middleware('permission:notice.delete');
+
+            /*
+            | 动态（模块 02）—— 短内容，字段只有正文与置顶。
+            |
+            | ⚠️ 发布用 `moment.edit` 而不是单列一个键，这是**刻意的**：
+            |    公告的发布是"对外承诺"（还带窗口与推送），动态只是一句话。
+            |    权限粒度应当与风险相称，不该为了"看起来整齐"把小动作也升级成大权限。
+            */
+            Route::get('/moments', [AdminMomentController::class, 'index'])
+                ->middleware('permission:moment.read');
+
+            Route::post('/moments', [AdminMomentController::class, 'store'])
+                ->middleware('permission:moment.create');
+
+            Route::patch('/moments/{moment}', [AdminMomentController::class, 'update'])
+                ->middleware('permission:moment.edit');
+
+            Route::post('/moments/{moment}/publish', [AdminMomentController::class, 'publish'])
+                ->middleware('permission:moment.edit');
+
+            // 置顶单列一个动作（见控制器注释：它是编辑决策，且天然可审计）
+            Route::post('/moments/{moment}/pin', [AdminMomentController::class, 'pin'])
+                ->middleware('permission:moment.edit');
+
+            Route::delete('/moments/{moment}', [AdminMomentController::class, 'destroy'])
+                ->middleware('permission:moment.delete');
 
             /*
             | 用户管理（统筹盘点缺口 #1 的**读**接口）。

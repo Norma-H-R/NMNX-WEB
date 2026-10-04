@@ -54,7 +54,16 @@ final class RbacRegistryTest extends TestCase
         $registry = app(PermissionRegistry::class);
 
         $this->assertCount(14, $registry->catalog());
-        $this->assertCount(121, $registry->allKeys());
+        /*
+         * 121 → **125**（2026-10-05）：新增了 4 个 `moment.*`（动态的后台读写）。
+         *
+         * ⚠️ **这两个数字是有意的契约，不要改成范围断言**（比如"大于 100"）——
+         *    它守的是"权限字典没被悄悄改动"：多一个少一个都要在这里显式改一次，
+         *    从而逼改动者想一下"新权限点的基线该给谁"。
+         *    （这条不是理论：本轮加 `moment.*` 时，正是这个断言先失败，
+         *      我才去把 admin 基线一并补上。）
+         */
+        $this->assertCount(125, $registry->allKeys());
 
         // 抽查：这几个 key 是 admin 前端页面直接引用的，少一个页面就少一行
         foreach (['user.read', 'forum.post.delete', 'license.batch', 'system.danger'] as $key) {
@@ -64,6 +73,8 @@ final class RbacRegistryTest extends TestCase
         // 分组标题也要对得上（前端按标题分块）
         $this->assertContains('用户管理', array_column($registry->catalog(), 'title'));
         $this->assertContains('密钥', array_column($registry->catalog(), 'title'));
+        // 公告与动态合并成一组（2026-10-05）：动态也是"官方发出去给所有人看"的东西
+        $this->assertContains('公告与动态', array_column($registry->catalog(), 'title'));
     }
 
     /** 场景：5 个内置角色；owner 隐含全部权限且**不存快照** */
@@ -83,12 +94,14 @@ final class RbacRegistryTest extends TestCase
         );
     }
 
-    /** 场景：admin 的基线数量与前端 mock 一致（19 个），member 为空 */
+    /** 场景：admin 的基线数量与前端 mock 一致（**21 个**，2026-10-05 起含动态的读与发），member 为空 */
     public function test_builtin_role_baselines(): void
     {
         $registry = app(PermissionRegistry::class);
 
-        $this->assertCount(19, $registry->permissionsOfRole('admin'));
+        // 19 → 21：admin 多了 `moment.read` 与 `moment.create`
+        // （编辑与删除**故意不给** —— 改已发出去的动态、删动态比发一条更敏感）
+        $this->assertCount(21, $registry->permissionsOfRole('admin'));
         $this->assertCount(16, $registry->permissionsOfRole('moderator'));
         $this->assertCount(4, $registry->permissionsOfRole('blogger'));
         $this->assertSame([], $registry->permissionsOfRole('member'));
