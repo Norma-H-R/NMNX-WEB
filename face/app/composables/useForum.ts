@@ -17,6 +17,7 @@
  */
 
 import { countComments } from '~/composables/useComments'
+import { apiRequest } from '~/composables/useApi'
 
 function seeded(seed: number) {
   let s = seed >>> 0
@@ -45,6 +46,15 @@ export interface Board {
   name: string
   desc: string
   hue: number
+  /**
+   * 下面三个是**列表接口额外带的**（版块卡片要显示"多少帖、最后回复"）。
+   *
+   * 标成可选：本地假数据的 `BOARDS` 里没有它们（那三个由 `fetchBoards()` 现算），
+   * 而真接口直接给。不标可选的话，两种来源的类型对不上。
+   */
+  postCount?: number
+  replyCount?: number
+  lastReplyAt?: string
 }
 
 export interface ForumPost {
@@ -53,7 +63,7 @@ export interface ForumPost {
   boardId: number
   title: string
   excerpt: string
-  /** Markdown 正文 */
+  /** Markdown 正文（**只有本地假数据有**；真数据走 `bodyHtml`） */
   body: string
   author: Member
   tags: string[]
@@ -64,6 +74,13 @@ export interface ForumPost {
   commentCount: number
   createdAt: string
   lastReplyAt: string
+  /**
+   * 服务端渲染好的正文 HTML（**只有详情接口给**）。
+   *
+   * 与博客同一条底线：公开接口不给 Markdown 源，前端**不要**自己 `marked.parse()`
+   * —— 那等于绕过后端那道 XSS 过滤（论坛帖子同样是用户写的 UGC）。
+   */
+  bodyHtml?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -298,4 +315,147 @@ export function forumStats() {
     boards: BOARDS.length,
     today: POSTS.filter((p) => p.createdAt.slice(0, 10) === '2026-10-04').length,
   }
+}
+
+// ---------------------------------------------------------------------------
+// 真数据：走 core 的公开接口（**论坛首页已切换**）
+// ---------------------------------------------------------------------------
+
+/*
+ * ⚠️ 与 `useBlog.ts` 同样的过渡状态：上面那些 `fetchXxx` 仍读本地造的数据。
+ *    论坛首页 `/forum` 已切到下面这三条真接口；详情页与发帖页仍是假数据。
+ *
+ * 两个必须处理的差异（不处理就一定出错）：
+ *   1. **详情接口不给 `boardId`**，只给 `board: { slug, name, hue }` ——
+ *      而前端类型要 `boardId`。所以映射时**用版块 slug 反查 id**（映射表由版块接口填充）。
+ *      反查不到就落 0（宁可显示不出所属版块，也别让整页崩）。
+ *   2. **列表默认只出 20 条**，官网要一次铺满 → 显式带 `per_page=50`。
+ */
+
+/** 后端版块结构 */
+interface ApiBoard {
+  id: number
+  slug: string
+  name: string
+  description: string
+  hue: number
+  post_count: number
+  reply_count: number
+  last_reply_at: string | null
+}
+
+/** 后端帖子结构（**注意没有 boardId**） */
+interface ApiForumPost {
+  id: number
+  slug: string
+  title: string
+  excerpt: string
+  board: { slug: string, name: string, hue: number } | null
+  author: { id: number, name: string } | null
+  tags: string[]
+  is_pinned: boolean
+  status: string
+  stats: { view: number, like: number, comment: number }
+  created_at: string | null
+  last_reply_at: string | null
+  body_html?: string
+}
+
+/** 版块 slug → id 的反查表（由 `fetchPublicBoards` 填充，供帖子映射用） */
+const boardIdBySlug = new Map<string, number>()
+
+/**
+ * 后端版块 → 前端版块。
+ *
+ * @param item 后端版块
+ * @returns 前端版块（字段名与改前一致，页面模板不用动）
+ */
+function toBoard(item: ApiBoard): Board {
+  boardIdBySlug.set(item.slug, item.id)
+
+  return {
+    id: item.id,
+    slug: item.slug,
+    name: item.name,
+    desc: item.description,
+    hue: item.hue,
+    postCount: item.post_count,
+    replyCount: item.reply_count,
+    lastReplyAt: item.last_reply_at ?? '',
+  }
+}
+
+/**
+ * 后端帖子 → 前端帖子。
+ *
+ * 边界/注意：
+ *   `boardId` 靠 `boardIdBySlug` 反查 —— **必须先调过 `fetchPublicBoards()`**，
+ *   否则它是 0（页面显示不出所属版块名）。列表页天然是"先版块后帖子"，顺序没问题。
+ *
+ * @param item 后端帖子
+ * @returns 前端帖子
+ */
+function toForumPost(item: ApiForumPost): ForumPost {
+  return {
+    id: item.id,
+    slug: item.slug,
+    boardId: boardIdBySlug.get(item.board?.slug ?? '') ?? 0,
+    title: item.title,
+    excerpt: item.excerpt,
+    // 公开接口不给 Markdown 源；展示走详情接口的 bodyHtml
+    body: '',
+    author: { id: item.author?.id ?? 0, name: item.author?.name ?? '' },
+    tags: item.tags ?? [],
+    pin: item.is_pinned ? 1 : 0,
+    views: item.stats?.view ?? 0,
+    likes: item.stats?.like ?? 0,
+    commentCount: item.stats?.comment ?? 0,
+    createdAt: item.created_at ?? '',
+    lastReplyAt: item.last_reply_at ?? '',
+    bodyHtml: item.body_html ?? '',
+  }
+}
+
+/** ← GET /api/v1/public/forum/boards —— 版块（带每版帖子数） */
+export async function fetchPublicBoards(): Promise<Board[]> {
+  const data = await apiRequest<{ items: ApiBoard[] }>('/api/v1/public/forum/boards')
+
+  return (data.items ?? []).map(toBoard)
+}
+
+/**
+ * ← GET /api/v1/public/forum/posts —— 帖子列表。
+ *
+ * 边界/注意：
+ *   排序后端已经做了（置顶在前、其余按最后回复倒序），这里**不再本地排** ——
+ *   两边各排一次，规则一旦不一致就会互相打架。
+ *
+ * @param boardSlug 版块标识（空 = 全部版块）
+ * @returns 帖子数组
+ */
+export async function fetchPublicPosts(boardSlug?: string): Promise<ForumPost[]> {
+  const qs = boardSlug ? `?board=${encodeURIComponent(boardSlug)}&per_page=50` : '?per_page=50'
+  const data = await apiRequest<{ items: ApiForumPost[] }>(`/api/v1/public/forum/posts${qs}`)
+
+  return (data.items ?? []).map(toForumPost)
+}
+
+/**
+ * ← GET /api/v1/public/forum/posts/{slug} —— 帖子详情（带 `bodyHtml`）。
+ *
+ * 边界/注意：
+ *   返回形状**两种都接**（`data.post` 或裸对象）—— 详情接口没探测到实际形状，
+ *   与其猜错一个字段名让整页崩，不如两种都兼容。
+ *
+ * @param slug 帖子标识
+ * @returns 帖子（含 `bodyHtml`）
+ */
+export async function fetchPublicPost(slug: string): Promise<ForumPost> {
+  const data = await apiRequest<{ post?: ApiForumPost } & Partial<ApiForumPost>>(
+    `/api/v1/public/forum/posts/${encodeURIComponent(slug)}`,
+  )
+
+  const item = (data.post ?? data) as ApiForumPost
+
+  return toForumPost(item)
 }

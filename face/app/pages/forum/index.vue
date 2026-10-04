@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { BOARDS, boardName, fetchBoards, fetchPosts, forumStats } from '~/composables/useForum'
+import { computed } from 'vue'
+import { boardName, fetchPublicBoards, fetchPublicPosts } from '~/composables/useForum'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
@@ -9,22 +9,57 @@ import { goWithVeil } from '~/composables/usePageLink'
  * 信息密度比博客高一档 —— 论坛要一眼看清"哪儿有新鲜事"：
  *   顶部一行统计 → 版块横排（点一下筛这个版）→ 帖子列表（置顶在最前、按最后回复倒序）
  *
+ * **数据来自数据库**（`/public/forum/boards` + `/public/forum/posts`）。
+ * ⚠️ 两条 `useAsyncData` **顺序不能换**：版块先跑，帖子映射时才查得到 `boardId`
+ *    （详情/列表接口只给版块 slug，不给 id）。
+ *
+ * 版本筛选改成了**本地筛**：45 条帖子量很小，点版块不重新请求，
+ * 顶部的统计也就不会随着筛选变来变去（统计是"全站"的，不该跟着筛）。
+ *
  * 右上角「发帖」进 `/forum/new`；帖子点进 `/forum/{slug}`，评论区复用同一套插件。
  */
 
 const route = useRoute()
 
-const boards = ref(fetchBoards())
-const stats = ref(forumStats())
+const { data: boardsData } = await useAsyncData('forum:boards', () => fetchPublicBoards())
+const { data: postsData } = await useAsyncData('forum:posts', () => fetchPublicPosts())
 
-/** 当前筛的版块（走 query，从别处链接过来也能直接落在某个版） */
+const boards = computed(() => boardsData.value ?? [])
+const allPosts = computed(() => postsData.value ?? [])
+
+/** 当前筛的版块（走 query，从别处链接过来也能直接落在某个版）—— 校验对着**真版块**做 */
 const active = computed(() => {
   const b = String(route.query.board ?? '')
 
-  return BOARDS.some((x) => x.slug === b) ? b : ''
+  return boards.value.some((x) => x.slug === b) ? b : ''
 })
 
-const posts = computed(() => fetchPosts(active.value || undefined))
+/** 当前版块对象（本地筛用） */
+const activeBoard = computed(() => boards.value.find((b) => b.slug === active.value) ?? null)
+
+/** 帖子：本地筛，**顺序保持后端给的**（置顶在前、其余按最后回复倒序） */
+const posts = computed(() =>
+  activeBoard.value === null
+    ? allPosts.value
+    : allPosts.value.filter((p) => p.boardId === activeBoard.value?.id),
+)
+
+/**
+ * 顶部统计。
+ *
+ * 边界/注意：`today` 用 **UTC 日期**（`toISOString()`）算 ——
+ *   不能用本地日期：服务端时区与浏览器时区可能不同，SSR 与 hydration 结果不一致就崩。
+ */
+const stats = computed(() => {
+  const today = new Date().toISOString().slice(0, 10)
+
+  return {
+    posts: boards.value.reduce((s, b) => s + (b.postCount ?? 0), 0),
+    replies: boards.value.reduce((s, b) => s + (b.replyCount ?? 0), 0),
+    boards: boards.value.length,
+    today: allPosts.value.filter((p) => p.createdAt.slice(0, 10) === today).length,
+  }
+})
 
 function pickBoard(e: MouseEvent, slug: string) {
   const target = active.value === slug ? '/forum' : `/forum?board=${slug}`
