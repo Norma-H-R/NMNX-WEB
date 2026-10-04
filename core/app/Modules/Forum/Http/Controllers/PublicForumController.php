@@ -103,6 +103,8 @@ final class PublicForumController
         $page = $this->forum->publicList([
             'board' => $request->query('board'),
             'keyword' => $request->query('keyword'),
+            // ⚠️ 必须把 `per_page` 透进服务层，否则前端传了也不认（见 ForumService::publicList 的注释）
+            'per_page' => $request->integer('per_page') ?: null,
         ]);
 
         return ApiResponse::ok(

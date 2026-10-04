@@ -119,10 +119,21 @@ final class ForumService
             });
         }
 
+        /*
+         * 每页条数：**可配，但必须夹上限**。
+         *
+         * 原来这里写死 `self::PER_PAGE`（20），于是前端传 `?per_page=50` 也不认 ——
+         * 官网列表只显示 20 条（库里 45 条），**看起来像"数据丢了"**，
+         * 而且前端完全无法察觉（它以为自己要了 50，拿回来 20，不报错）。
+         *
+         * 上限 50 的道理和别处一样：不限的话一个请求就能把库拖死。
+         */
+        $perPage = min(50, max(1, (int) ($filters['per_page'] ?? self::PER_PAGE)));
+
         return $query
             ->orderByDesc('is_pinned')
             ->orderByRaw('COALESCE(last_reply_at, created_at) DESC')
-            ->paginate(self::PER_PAGE);
+            ->paginate($perPage);
     }
 
     /**

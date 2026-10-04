@@ -1,36 +1,43 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { marked } from 'marked'
-import { boardName, boardSlug, fetchPost, fetchPosts } from '~/composables/useForum'
+import { boardName, boardSlug, fetchPublicPost, fetchPublicPosts } from '~/composables/useForum'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
- * 帖子详情（/forum/{slug}）。
+ * 帖子详情（/forum/{slug}）—— **数据来自数据库**。
  *
  * ⚠️ 和博客详情的关键区别：**论坛详情页不做静态预渲染**（见 02-content.md 的缓存策略）——
  *    论坛高频写入，每条回复都重新生成 HTML 会把构建撑爆。生产环境这里应该是
  *    客户端拉数据 + 短 TTL。
  *
+ * ⚠️ 这一版**把 `marked` 去掉了**，理由与博客/产品详情一样：
+ *    帖子正文是**用户写的 UGC**，前端自己解析 Markdown 再 `v-html`
+ *    等于绕过后端那道过滤（`security.md` 的 P0-2 / #3）。
+ *    改为吃后端渲染并过滤过的 `bodyHtml`（`Support\Markdown`，`html_input=strip`）。
+ *
  * 评论区**直接复用同一套插件**，只把 `targetType` 换成 `forum_post` —— 一行代码的差别。
+ * ⚠️ 但评论数据本身**仍是假的**（`useComments.ts`），见 coordination.md 的待办。
  */
 
 const route = useRoute()
 const slug = computed(() => String(route.params.slug))
-const post = computed(() => fetchPost(slug.value))
 
-const html = computed(() => {
-  const p = post.value
-  if (!p) return ''
+const { data: post } = await useAsyncData(
+  () => `forum:${slug.value}`,
+  () => fetchPublicPost(slug.value),
+)
 
-  return marked.parse(p.body, { async: false }) as string
-})
+const { data: allPosts } = await useAsyncData('forum:posts', () => fetchPublicPosts())
 
-/** 同版块的其它帖子 */
+/** 正文：后端渲染好的 HTML（**不再自己 `marked.parse`** —— 那是一条 XSS 路子） */
+const html = computed(() => post.value?.bodyHtml ?? '')
+
+/** 同版块的其它帖子：从**真数据**里本地筛（后端的顺序已经排好，不再重排） */
 const siblings = computed(() => {
   const p = post.value
   if (!p) return []
 
-  return fetchPosts(boardSlug(p.boardId)).filter((x) => x.id !== p.id).slice(0, 5)
+  return (allPosts.value ?? []).filter((x) => x.boardId === p.boardId && x.id !== p.id).slice(0, 5)
 })
 
 const liked = ref(false)

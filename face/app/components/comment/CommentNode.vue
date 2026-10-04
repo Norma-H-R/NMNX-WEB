@@ -36,12 +36,51 @@ const emit = defineEmits<{
 /** 分值：赞 - 踩（Reddit 显示的是净值，不是两个分开的数） */
 const score = () => props.comment.stats.like - props.comment.stats.dislike
 
-/** 正文里的 URL 变成可点链接。纯文本评论仍不接受 Markdown 语法 */
-function withLinks(text: string) {
-  return text.replace(
-    /(https?:\/\/[^\s]+)/g,
-    '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>',
-  )
+/** 正文片段：要么是纯文本，要么是一个链接 */
+interface Segment {
+  text: string
+  href: string | null
+}
+
+/**
+ * 把正文切成片段：纯文本段 + 链接段。
+ *
+ * ⚠️ **这里曾经是 `withLinks()`，用 `replace()` 拼出一段 HTML 再喂给 `v-html`** ——
+ *    那是**存储型 XSS**：后端把评论当纯文本存（这是对的，评论刻意不支持 Markdown），
+ *    前端却把它当 HTML 渲染，于是任何人发一条
+ *    `<img src=x onerror=alert(1)>` 就能在所有看到这条评论的人浏览器里执行。
+ *    （`core/docs/security.md` 的 P0-2。）
+ *
+ * 现在改成**只切片段、不拼 HTML**，由模板用 Vue 的文本插值渲染 ——
+ * 插值会自动转义，所以尖括号只会显示成字面文字。
+ *
+ * 边界/注意：
+ *   正则**只认 `http(s)://`**，所以 `href` 永远不可能是 `javascript:` ——
+ *   这是刻意的：链接协议的白名单收在正则里，比之后再过滤更不容易漏。
+ *
+ * @param text 评论正文（纯文本）
+ * @returns 片段数组（按原顺序）
+ */
+function segments(text: string): Segment[] {
+  const pattern = /https?:\/\/[^\s]+/g
+  const out: Segment[] = []
+  let last = 0
+  let match: RegExpExecArray | null
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) {
+      out.push({ text: text.slice(last, match.index), href: null })
+    }
+
+    out.push({ text: match[0], href: match[0] })
+    last = match.index + match[0].length
+  }
+
+  if (last < text.length) {
+    out.push({ text: text.slice(last), href: null })
+  }
+
+  return out
 }
 </script>
 
@@ -55,8 +94,22 @@ function withLinks(text: string) {
       <span class="node__time">{{ comment.createdAt.slice(0, 10) }}</span>
     </header>
 
-    <!-- 正文 -->
-    <p class="node__body" v-html="withLinks(comment.body)" />
+    <!--
+      正文：**纯文本插值，不用 `v-html`**。
+      评论是用户输入、后端按纯文本存 —— 任何"把用户输入当 HTML 渲染"的写法都是存储型 XSS。
+      链接单独渲染成 <a>，其余片段走文本插值（Vue 会自动转义）。
+    -->
+    <p class="node__body">
+      <template v-for="(seg, i) in segments(comment.body)" :key="i">
+        <a
+          v-if="seg.href"
+          :href="seg.href"
+          target="_blank"
+          rel="noopener noreferrer"
+        >{{ seg.text }}</a>
+        <template v-else>{{ seg.text }}</template>
+      </template>
+    </p>
 
     <!-- 操作行 -->
     <div class="node__acts">
