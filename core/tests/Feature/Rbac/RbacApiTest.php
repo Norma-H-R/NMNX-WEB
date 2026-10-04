@@ -250,7 +250,22 @@ final class RbacApiTest extends ApiTestCase
      */
     private function adminHeaders(): array
     {
-        $admin = Admin::factory()->create();
+        /*
+         * ⚠️ **不能再裸造管理员** —— 这里原先写的是 `Admin::factory()->create()`，
+         *    即**没有 `user_id`** 的管理员。那种管理员在权限体系里是"没有身份的人"：
+         *    `EnsurePermission` → `allows()` 取 `$admin->user` 得到 null → 一律 false。
+         *    在给 RBAC 写接口挂上 `permission:system.role` 之前，
+         *    这些测试靠"只挂 auth:admin"照样能过；挂了之后全部 403（**这是对的**）。
+         *
+         * 为什么是 owner：`system.role` 在角色基线里**只有 owner 有**
+         *    （见 docs/permissions.md 的矩阵 —— "身份权限：配置每种身份的默认权限"）。
+         *   换句话说，**这些接口本来就该只有超管能用**。
+         */
+        $ownerRole = Role::query()->where('key', 'owner')->firstOrFail();
+
+        $user = User::factory()->create(['role_id' => $ownerRole->getKey()]);
+
+        $admin = Admin::factory()->create(['user_id' => $user->getKey()]);
 
         return ['Authorization' => 'Bearer '.$admin->createToken('test-device')->plainTextToken];
     }

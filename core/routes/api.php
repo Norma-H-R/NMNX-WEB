@@ -214,14 +214,30 @@ Route::prefix('v1')->group(function () {
             | 读接口走预加载层（不查业务表），写接口内部会 flush 缓存。
             */
             Route::get('/permissions', [PermissionController::class, 'index']);
-            Route::post('/permissions', [PermissionController::class, 'store']);
-            Route::patch('/permissions/{permission}', [PermissionController::class, 'update']);
-            Route::delete('/permissions/{permission}', [PermissionController::class, 'destroy']);
+
+            /*
+             * ⚠️⚠️ **这六条必须挂 `permission:system.role`，一个都不能少。**
+             *
+             * 为什么（安全审查里它是唯一的 P0-1）：
+             *   只挂 `auth:admin` 的话，**任何**拿到管理员令牌的人
+             *   （哪怕只是个 moderator）都能：
+             *     PATCH /admin/roles/{自己那个角色} { permissions: [全部 121 个] }
+             *   而 `RbacService::updateRole` 只挡 `grants_all` 的 owner、其余角色随便改，
+             *   写完 `flush()` **下一个请求就生效** —— 提权完成。
+             *
+             * 为什么读接口（上面那两条 GET）**刻意不挂**：
+             *   后台很多页面都要显示角色名/权限目录（比如博客页要显示作者身份），
+             *   给读加权限会连带把那些页面一起锁死；
+             *   而"能看见权限目录"本身不构成提权 —— **能改**才是。
+             */
+            Route::post('/permissions', [PermissionController::class, 'store'])->middleware('permission:system.role');
+            Route::patch('/permissions/{permission}', [PermissionController::class, 'update'])->middleware('permission:system.role');
+            Route::delete('/permissions/{permission}', [PermissionController::class, 'destroy'])->middleware('permission:system.role');
 
             Route::get('/roles', [RoleController::class, 'index']);
-            Route::post('/roles', [RoleController::class, 'store']);
-            Route::patch('/roles/{role}', [RoleController::class, 'update']);
-            Route::delete('/roles/{role}', [RoleController::class, 'destroy']);
+            Route::post('/roles', [RoleController::class, 'store'])->middleware('permission:system.role');
+            Route::patch('/roles/{role}', [RoleController::class, 'update'])->middleware('permission:system.role');
+            Route::delete('/roles/{role}', [RoleController::class, 'destroy'])->middleware('permission:system.role');
 
             /*
             | 官方文章（模块 02）—— 后台增删改。
@@ -244,12 +260,11 @@ Route::prefix('v1')->group(function () {
             Route::get('/posts/{post}', [AdminPostController::class, 'show'])->middleware('permission:article.read');
 
             /*
-            | ⚠️ `GET /posts/{post}` 原先**不存在**，是补上的。
-            |    没有它，后台拿到文章列表后拿不到 `body_md`（Markdown 源），
-            |    编辑表单只能空白打开 —— 一保存就把正文清空。
-            |    注意它要放在 `POST /posts` **之前**或之后都行（动词不同，不冲突）。
-            */
-            Route::get('/posts/{post}', [AdminPostController::class, 'show'])->middleware('permission:article.read');
+             * ⚠️ 这条 `GET /posts/{post}` 曾经被**注册了两次** —— 两条并行工具链各补了一遍
+             *    （都发现了"缺它会清空正文"这个缺口，都去补了）。
+             *    Laravel 里重复注册不报错、后者生效，但它会让"这条路由到底走哪个方法"
+             *    变成靠猜，所以去重保留了上面那一条。
+             */
 
             Route::post('/posts', [AdminPostController::class, 'store'])->middleware('permission:article.create');
             Route::patch('/posts/{post}', [AdminPostController::class, 'update'])->middleware('permission:article.edit');
