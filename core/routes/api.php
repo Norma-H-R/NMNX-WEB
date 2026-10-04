@@ -18,6 +18,7 @@ use App\Modules\Forum\Http\Controllers\AdminForumController;
 use App\Modules\Forum\Http\Controllers\MemberForumController;
 use App\Modules\Forum\Http\Controllers\PublicForumController;
 use App\Modules\Member\Http\Controllers\AdminUserController;
+use App\Modules\Media\Http\Controllers\AdminFileController;
 use App\Modules\Media\Http\Controllers\MemberUploadController;
 use App\Modules\Product\Http\Controllers\AdminTrialApplicationController;
 use App\Modules\Product\Http\Controllers\MemberTrialApplicationController;
@@ -437,6 +438,30 @@ Route::prefix('v1')->group(function () {
 
             Route::delete('/moments/{moment}', [AdminMomentController::class, 'destroy'])
                 ->middleware('permission:moment.delete');
+
+            /*
+            | 文件库（模块 15 Media）—— 全站上传文件的登记册（表 `uploads`）。
+            |
+            | ⚠️ **与「自媒体」不是一回事**：这里管"上传了哪些文件"，
+            |    自媒体管"把内容发到哪些平台"（`media_*` 四张表，另一组接口）。
+            |    两者曾经共用一个入口（都叫 Media），现已拆开。
+            |
+            | 权限复用 `media.read` / `media.delete`（媒体域）：
+            |   文件库与自媒体同属媒体域，共用一个前缀。
+            |
+            | ⚠️ 删除**只是软删登记**，不删盘上的文件 ——
+            |    盘上文件可能正被内容引用（封面、附件），物理删会让那些页面裂图。
+            |    清盘由单独的清理任务做。
+            */
+            Route::get('/files', [AdminFileController::class, 'index'])
+                ->middleware('permission:media.read');
+
+            // 详情带 `refs`（被谁引用）—— 前端在删除确认时才调，正好是需要的时机
+            Route::get('/files/{file}', [AdminFileController::class, 'show'])
+                ->middleware('permission:media.read');
+
+            Route::delete('/files/{file}', [AdminFileController::class, 'destroy'])
+                ->middleware('permission:media.delete');
 
             /*
             | 用户管理（统筹盘点缺口 #1 的**读**接口）。

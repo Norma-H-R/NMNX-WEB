@@ -163,9 +163,23 @@ final class RbacSeeder extends Seeder
             ],
         ],
         [
-            'title' => '自媒体',
+            /*
+             * 文件库 + 自媒体 —— **共用这组 `media.*` 权限点**。
+             *
+             * ⚠️ 上面的 `media.read` / `media.delete` 是**给文件库的**（全站上传登记册），
+             *    其余几个是**给自媒体的**（公众号 / 小程序）。
+             *    两组功能共用一个 key 前缀，是因为它们同属「媒体域」：
+             *      · 文件库 = 上传的文件（`uploads` 表）
+             *      · 自媒体 = 把内容发到哪些平台（`media_*` 四张表）
+             *    拆成两个前缀（`file.*` / `wechat.*`）也不是不行，
+             *    但那要改已有数据与角色基线 —— 收益不抵风险。
+             *
+             * ⚠️ **`media.read` 的语义是"能看媒体域"**，所以文件库与自媒体都用它。
+             *    这不是"一个 key 管两件事"的将就，而是"两个页面同属一个域"的划分。
+             */
+            'title' => '文件库与自媒体',
             'items' => [
-                ['key' => 'media.read', 'label' => '查看渠道', 'desc' => '浏览渠道与内容'],
+                ['key' => 'media.read', 'label' => '查看媒体域', 'desc' => '浏览上传登记册与自媒体渠道'],
                 ['key' => 'media.create', 'label' => '新建内容', 'desc' => '创建待发布内容'],
                 ['key' => 'media.material', 'label' => '素材库', 'desc' => '管理图片、视频素材'],
                 ['key' => 'media.schedule', 'label' => '定时发布', 'desc' => '预约发布时间'],
@@ -173,7 +187,7 @@ final class RbacSeeder extends Seeder
                 ['key' => 'media.channel', 'label' => '渠道管理', 'desc' => '绑定 / 解绑渠道账号'],
                 ['key' => 'media.comment', 'label' => '评论互动', 'desc' => '回复渠道下的评论'],
                 ['key' => 'media.statistics', 'label' => '数据统计', 'desc' => '查看阅读与转化数据'],
-                ['key' => 'media.delete', 'label' => '删除内容', 'desc' => '删除已创建内容'],
+                ['key' => 'media.delete', 'label' => '删除内容与文件', 'desc' => '删除已创建内容、从登记册移除文件'],
             ],
         ],
         [
@@ -297,6 +311,8 @@ final class RbacSeeder extends Seeder
                 'notice.read', 'notice.create',
                 // 动态：管理员能看能发（编辑与删除留给 owner —— 已经发出去的动态改内容比较敏感）
                 'moment.read', 'moment.create',
+                // 文件库：管理员能看（**不给删除** —— 删文件登记影响面比"删一条内容"大）
+                'media.read',
                 'forum.read', 'forum.post.delete', 'forum.reply.delete', 'forum.report',
                 'audit.read',
             ],

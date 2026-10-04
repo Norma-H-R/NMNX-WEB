@@ -84,8 +84,8 @@ final class RbacApiTest extends ApiTestCase
         $this->assertTrue($roles['owner']['grants_all']);
         // owner 隐含全部（数量恒等于权限点总数）
         $this->assertCount(125, $roles['owner']['permissions']);
-        // admin：19 → 21（多了 moment.read 与 moment.create）
-        $this->assertCount(21, $roles['admin']['permissions']);
+        // admin：19 → 21（moment.read、moment.create）→ 22（media.read，文件库）
+        $this->assertCount(22, $roles['admin']['permissions']);
     }
 
     /** 场景：新增权限点后**目录立刻能看到**（写完 flush 了缓存） */
@@ -95,7 +95,10 @@ final class RbacApiTest extends ApiTestCase
             'key' => 'media.alert',
             'label' => '告警规则',
             'description' => '配置自媒体告警',
-            'group_title' => '自媒体',
+            // ⚠️ 组名要写**当前真实存在**的那个 ——
+            //    该组已从「自媒体」改名为「文件库与自媒体」（2026-10-05 加文件库时）。
+            //    写旧名字会得到 422「分组不存在」，而那条断言看起来像"接口坏了"。
+            'group_title' => '文件库与自媒体',
         ], $this->adminHeaders());
 
         $this->assertApiOk($response, ['permission.key' => 'media.alert', 'permission.custom' => true]);

@@ -99,9 +99,10 @@ final class RbacRegistryTest extends TestCase
     {
         $registry = app(PermissionRegistry::class);
 
-        // 19 → 21：admin 多了 `moment.read` 与 `moment.create`
-        // （编辑与删除**故意不给** —— 改已发出去的动态、删动态比发一条更敏感）
-        $this->assertCount(21, $registry->permissionsOfRole('admin'));
+        // 19 → 21（`moment.read`、`moment.create`）→ 22（`media.read`，文件库）
+        // 其中动态的编辑与删除**故意不给** —— 改已发出去的动态、删动态比发一条更敏感；
+        // 文件库也只给"看"：删文件登记的影响面比删一条内容大。
+        $this->assertCount(22, $registry->permissionsOfRole('admin'));
         $this->assertCount(16, $registry->permissionsOfRole('moderator'));
         $this->assertCount(4, $registry->permissionsOfRole('blogger'));
         $this->assertSame([], $registry->permissionsOfRole('member'));
