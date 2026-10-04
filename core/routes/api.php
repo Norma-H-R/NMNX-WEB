@@ -14,6 +14,7 @@ use App\Modules\Forum\Http\Controllers\AdminForumController;
 use App\Modules\Forum\Http\Controllers\MemberForumController;
 use App\Modules\Forum\Http\Controllers\PublicForumController;
 use App\Modules\Member\Http\Controllers\AdminUserController;
+use App\Modules\Media\Http\Controllers\MemberUploadController;
 use App\Modules\Member\Http\Controllers\MemberAuthController;
 use App\Modules\Product\Http\Controllers\AdminProductGrantController;
 use App\Modules\Product\Http\Controllers\MemberProductController;
@@ -21,6 +22,8 @@ use App\Modules\Product\Http\Controllers\AdminProductController;
 use App\Modules\Product\Http\Controllers\PublicProductController;
 use App\Modules\Rbac\Http\Controllers\PermissionController;
 use App\Modules\Rbac\Http\Controllers\RoleController;
+use App\Modules\Support\Http\Controllers\AdminTaxonomyController;
+use App\Modules\Support\Http\Controllers\PublicTaxonomyController;
 use App\Modules\Support\Http\ApiResponse;
 use Illuminate\Support\Facades\Route;
 
@@ -115,6 +118,21 @@ Route::prefix('v1')->group(function () {
         Route::get('/posts/{slug}', [PublicPostController::class, 'show']);
 
         /*
+        | 分类与标签（**全局字典**，横切能力 —— 文章 / 博客 / 论坛共用同一套）。
+        |
+        | ⚠️ 这一组只返回**可见项**：`is_private = true` 的不会出现
+        |    （过滤在 TaxonomyService 里用 SQL 做，不是拿回来再 filter）。
+        |    前端选分类/标签**只能用这个来源**，自己维护一份必然和后端漂移。
+        |
+        | "某个标签下有哪些内容"不在这里 —— 那要按内容类型分别查，
+        | 属于各内容模块的列表接口（`?tag=xxx`）。本组只管字典本身。
+        */
+        Route::prefix('taxonomy')->group(function () {
+            Route::get('/categories', [PublicTaxonomyController::class, 'categories']);
+            Route::get('/tags', [PublicTaxonomyController::class, 'tags']);
+        });
+
+        /*
         | 作者公开资料（补上的缺口）。
         |
         | 前端 `useBlog.ts` 里的 `fetchAuthor` / `fetchAuthorBlogs` 一直调着这两个路径，
@@ -204,6 +222,18 @@ Route::prefix('v1')->group(function () {
             */
             Route::get('/product-grants', [MemberProductController::class, 'index']);
             Route::post('/product-grants', [MemberProductController::class, 'claim']);
+
+            /*
+            | 附件上传（模块 15 Media 的公共部分）。
+            |
+            | 前端 `BlogEditor.vue` 一直等着这个接口 —— 投稿的封面与附件都靠它。
+            | 只挂 `auth:member`（登录即可）：上传是会员的基本能力，不额外要权限点。
+            |
+            | 落到哪个盘由 `config/upload.php` 的 `UPLOAD_DISK` 决定（public 本机 / s3 对象存储）——
+            | 业务代码不知道也不关心，所以"以后引入对象存储"是一次**配置变更**而不是代码改造。
+            | 请求字段名固定 `file`，一次一个；返回 `{ id, kind, name, size, mime, url }`。
+            */
+            Route::post('/uploads', [MemberUploadController::class, 'store']);
         });
 
     });
@@ -378,6 +408,37 @@ Route::prefix('v1')->group(function () {
 
             Route::post('/product-grants/{grant}/revoke', [AdminProductGrantController::class, 'revoke'])
                 ->middleware('permission:product.edit');
+
+            /*
+            | 分类与标签的后台维护（**全局字典**）。
+            |
+            | ⚠️ 权限统一用 `article.category`，理由：
+            |    permissions.md 里没有"全局分类标签"这一项，但有两个语义相近的
+            |    （`article.category` / `blog.category`）。字典是**全局唯一**的，
+            |    用两个 key 管同一份数据必然打架（一个人能改文章分类却改不了全局字典，说不通）。
+            |    将来要拆成独立的 `taxonomy.*`，按规矩只在 PermissionRegistry 登记新 key。
+            |
+            | ⚠️ 后台列表**返回 `is_private`**（公开列表不返回）—— 后台要能看见并编辑它。
+            */
+            Route::prefix('taxonomy')->group(function () {
+                Route::get('/categories', [AdminTaxonomyController::class, 'categories'])
+                    ->middleware('permission:article.category');
+                Route::post('/categories', [AdminTaxonomyController::class, 'storeCategory'])
+                    ->middleware('permission:article.category');
+                Route::patch('/categories/{category}', [AdminTaxonomyController::class, 'updateCategory'])
+                    ->middleware('permission:article.category');
+                Route::delete('/categories/{category}', [AdminTaxonomyController::class, 'destroyCategory'])
+                    ->middleware('permission:article.category');
+
+                Route::get('/tags', [AdminTaxonomyController::class, 'tags'])
+                    ->middleware('permission:article.category');
+                Route::post('/tags', [AdminTaxonomyController::class, 'storeTag'])
+                    ->middleware('permission:article.category');
+                Route::patch('/tags/{tag}', [AdminTaxonomyController::class, 'updateTag'])
+                    ->middleware('permission:article.category');
+                Route::delete('/tags/{tag}', [AdminTaxonomyController::class, 'destroyTag'])
+                    ->middleware('permission:article.category');
+            });
 
             /*
             | 论坛管理（模块 11 R19）。

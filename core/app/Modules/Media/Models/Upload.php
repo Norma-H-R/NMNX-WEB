@@ -40,6 +40,66 @@ final class Upload extends Model
 {
     use SoftDeletes;
 
+    /** 展示类型：图片 */
+    public const KIND_IMAGE = 'image';
+
+    /** 展示类型：音频 */
+    public const KIND_AUDIO = 'audio';
+
+    /** 展示类型：视频 */
+    public const KIND_VIDEO = 'video';
+
+    /** 展示类型：文档 */
+    public const KIND_DOC = 'doc';
+
+    /** 展示类型：表格 */
+    public const KIND_SHEET = 'sheet';
+
+    /** 展示类型：PDF */
+    public const KIND_PDF = 'pdf';
+
+    /** 展示类型：认不出来的（**给下载，不给内联展示**） */
+    public const KIND_OTHER = 'other';
+
+    /**
+     * 按 MIME 判定展示类型。
+     *
+     * 用法：
+     *   Upload::kindFromMime('image/webp');               // 'image'
+     *   Upload::kindFromMime('application/pdf');          // 'pdf'
+     *   Upload::kindFromMime('application/x-msdownload'); // 'other'
+     *
+     * 边界/注意：
+     *   1. **判不出来一律归 `other`**（给下载），绝不"猜成图片" ——
+     *      猜错等于把一个 HTML 文件当图片铺进页面（那就是自我 XSS）。
+     *   2. ⚠️ 取值必须与 `BlogAttachment::KIND_*` **完全一致** ——
+     *      前端同一个卡片组件要同时渲染两者。两边各写一份是**有意的权宜**：
+     *      更干净的做法是把这段挪到本模块、让 `BlogAttachment::kindFromMime()`
+     *      委托过来（Blog → Media 的依赖方向才对）。**已记为待办**，没顺手改是因为
+     *      Blog 那边我还没通读，改别人没读过的文件已经栽过三次。
+     *
+     * @param  string  $mime  MIME 原文
+     * @return string  展示类型常量
+     *
+     * @version 0.1.0
+     * @since   2026-10-04
+     * @todo    把 `BlogAttachment::kindFromMime()` 改为委托到本方法，消掉重复
+     */
+    public static function kindFromMime(string $mime): string
+    {
+        $mime = strtolower(trim($mime));
+
+        return match (true) {
+            str_starts_with($mime, 'image/') => self::KIND_IMAGE,
+            str_starts_with($mime, 'audio/') => self::KIND_AUDIO,
+            str_starts_with($mime, 'video/') => self::KIND_VIDEO,
+            $mime === 'application/pdf' => self::KIND_PDF,
+            str_contains($mime, 'spreadsheet') || str_contains($mime, 'excel') => self::KIND_SHEET,
+            str_contains($mime, 'word') || str_contains($mime, 'text/plain') => self::KIND_DOC,
+            default => self::KIND_OTHER,
+        };
+    }
+
     /**
      * 可批量赋值字段。
      *
