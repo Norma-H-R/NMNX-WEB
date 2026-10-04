@@ -1,37 +1,38 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { marked } from 'marked'
+import { computed } from 'vue'
 import { fetchProduct, fetchProducts, statusText } from '~/composables/useProduct'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
- * 产品详情（/products/{slug}）。
+ * 产品详情（/products/{slug}）—— **数据来自数据库**。
  *
- * 顶部就是那块动效（`ProductHero`）：**上面是产品名、下面是版本号**，
- * 名字分 5 层错开、逐层浮起来。再往下才是介绍正文。
+ * ⚠️ 这一版把 `marked` 去掉了，原因有两条（都不是洁癖）：
+ *   1. **安全**：原来前端自己解析 Markdown 再 `v-html`（旧注释自认"只对本地假数据成立"）。
+ *      现在正文吃**后端渲染好并过滤过**的 `body_html`（`Support\Markdown`，`html_input=strip`）。
+ *      此处 `v-html` 安全的前提是**内容来自服务端渲染** —— 别把这个写法抄到吃用户输入的地方
+ *      （`security.md` 的 P0-2 就是评论那里抄错了）。
+ *   2. **正确**：两端渲染同一份源，不会出现服务端/客户端结果不一致导致的水合失败。
  *
- * ⚠️ 和博客详情一样：这里用 `v-html` 吃 marked 的输出，**只对本地假数据成立**。
- *    真实环境的正文得服务端渲染 + 白名单过滤。
+ * 顶部那块动效（`ProductHero`）：上面产品名、下面版本号，名字分 5 层错开浮起。
  */
 
 const route = useRoute()
 const slug = computed(() => String(route.params.slug))
-const product = computed(() => fetchProduct(slug.value))
 
-const html = computed(() => {
-  const p = product.value
-  if (!p) return ''
+const { data: product } = await useAsyncData(
+  () => `products:${slug.value}`,
+  () => fetchProduct(slug.value),
+)
 
-  return marked.parse(p.body, { async: false }) as string
-})
+const { data: allProducts } = await useAsyncData('products:list', () => fetchProducts())
 
-/** 其它产品：除了自己，取前后各几个 */
-const others = computed(() => {
-  const p = product.value
-  if (!p) return []
+/** 正文：后端已渲染并过滤（**不要**再在前端 parse 一遍） */
+const html = computed(() => product.value?.bodyHtml ?? '')
 
-  return fetchProducts().filter((x) => x.id !== p.id).slice(0, 4)
-})
+/** 其它产品：除了自己，取前 4 个 */
+const others = computed(() =>
+  (allProducts.value ?? []).filter((x) => x.id !== product.value?.id).slice(0, 4),
+)
 
 useHead(() => ({
   title: product.value ? `${product.value.name} v${product.value.version} · 产品` : '产品 · 南门拈星',

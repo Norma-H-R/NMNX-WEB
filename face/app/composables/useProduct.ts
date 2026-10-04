@@ -1,201 +1,132 @@
 /**
- * 产品数据层（**当前是假数据**）。
+ * 产品数据层 —— **从 core API 取真数据**（模块 14 Product）
  *
- * ⚠️ 和别的假数据一样：**不许用 `Math.random()`** —— 服务端渲染一遍、客户端
- *    hydration 再一遍，两次结果差一点就撞 hydration。统一走 `seeded()`。
+ * 本文件原来是"本地假数据 + `seeded()` 造数"（文件头自己写着"当前是假数据"）。
+ * 现在**不造任何数据**：全部来自 `/api/v1/public/products`。
  *
- * 接口（待后端实现，参考 content 模块的公开读）：
- *   GET /api/v1/public/products          → fetchProducts()
- *   GET /api/v1/public/products/{slug}   → fetchProduct(slug)
+ * 两层设计（其余模块照这个改）：
+ *   1. **对外类型不变**（`Product` 仍是前端的 camelCase：`updatedAt`），
+ *      所以在**数据层内部做字段映射**（后端的 snake_case → 前端 camelCase）——
+ *      好处是**页面的模板一行都不用改**，改动面最小、最不容易撞坏别人的文件；
+ *   2. **正文用后端渲染好的 `body_html`**，前端**不再** `marked.parse()`：
+ *      - 安全：服务端渲染时已做 XSS 过滤（`Support\Markdown`，`html_input=strip`），
+ *        前端自己解析等于把过滤绕过去（`security.md` 里评论那处就是这么中招的）；
+ *      - 正确：两端渲染同一份源，不会出现"服务端和客户端渲染结果不一致"导致的水合失败。
+ *
+ * @version 0.2.0
+ * @since 2026-10-04
  */
 
-function seeded(seed: number) {
-  let s = seed >>> 0
+import { apiRequest } from './useApi'
 
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0
-    let t = Math.imul(s ^ (s >>> 15), 1 | s)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
-
+/** 一个产品（**对外形状与改前完全一致** —— 页面不用改模板） */
 export interface Product {
   id: number
   slug: string
   name: string
-  /** 详情页顶部那个"下面是版本号"用的就是它 */
+  /** 详情页顶部动效"下面是版本号"用的就是它 */
   version: string
   tagline: string
   status: 'stable' | 'beta' | 'planned'
   tags: string[]
-  /** Markdown 介绍，详情页正文 */
-  body: string
   /** 主题色相 —— 多层错开动效的基色 */
   hue: number
   updatedAt: string
+  /** 服务端渲染好的正文 HTML（**只有详情接口带**） */
+  bodyHtml: string
+  /** Markdown 源（只有详情接口带；后台编辑回填要用它，前台展示不用） */
+  bodyMd: string
 }
 
-interface Seed {
-  name: string
+/** 后端返回的原始结构（snake_case） */
+interface ApiProduct {
+  id: number
   slug: string
+  name: string
   version: string
   tagline: string
   status: Product['status']
+  status_label: string
   tags: string[]
   hue: number
+  updated_at: string
+  body_html?: string
+  body_md?: string
 }
 
-/** 10 个产品，从上到下就是这个顺序 */
-const SEEDS: Seed[] = [
-  {
-    name: '主控 EA',
-    slug: 'master-ea',
-    version: '7.1.2',
-    tagline: '信号生成与下单执行的核心，把开仓确认压到一帧内。',
-    status: 'stable',
-    tags: ['核心', '交易'],
-    hue: 192,
-  },
-  {
-    name: '跟随端',
-    slug: 'follower',
-    version: '7.1.0',
-    tagline: '把主控的信号同步到多个账户，断线自动补偿。',
-    status: 'stable',
-    tags: ['多机', '同步'],
-    hue: 210,
-  },
-  {
-    name: '回测引擎',
-    slug: 'backtest',
-    version: '3.4.1',
-    tagline: '同一套策略跑历史数据，支持逐笔与分钟级。',
-    status: 'stable',
-    tags: ['回测', '研究'],
-    hue: 262,
-  },
-  {
-    name: '信号网关',
-    slug: 'signal-gateway',
-    version: '2.8.0',
-    tagline: '外部信号进来的唯一入口，做去重、限频与优先级。',
-    status: 'stable',
-    tags: ['网关', '风控'],
-    hue: 168,
-  },
-  {
-    name: '风控闸',
-    slug: 'risk-gate',
-    version: '4.0.3',
-    tagline: '单笔上限、日内回撤、连续亏损熔断，三道闸一起管。',
-    status: 'stable',
-    tags: ['风控', '资金'],
-    hue: 12,
-  },
-  {
-    name: '点阵看板',
-    slug: 'matrix-board',
-    version: '1.9.0',
-    tagline: '把仓位与盈亏铺成点阵，远处一眼看清状态。',
-    status: 'beta',
-    tags: ['可视化', '监控'],
-    hue: 285,
-  },
-  {
-    name: '授权中心',
-    slug: 'license-center',
-    version: '5.2.0',
-    tagline: '激活、换机、席位管理，含离线宽限期。',
-    status: 'stable',
-    tags: ['授权', '设备'],
-    hue: 42,
-  },
-  {
-    name: '日志探针',
-    slug: 'log-probe',
-    version: '0.9.4',
-    tagline: '采样式记录关键路径，出问题时能还原现场。',
-    status: 'beta',
-    tags: ['诊断', '采样'],
-    hue: 145,
-  },
-  {
-    name: '数据同步器',
-    slug: 'data-sync',
-    version: '2.1.6',
-    tagline: '主控与跟随端之间的状态对账，自动修复不一致。',
-    status: 'stable',
-    tags: ['一致性', '对账'],
-    hue: 226,
-  },
-  {
-    name: '报表工坊',
-    slug: 'report-studio',
-    version: '1.0.0',
-    tagline: '把成交、滑点、回撤拼成可分享的周期报告。',
-    status: 'planned',
-    tags: ['报表', '分享'],
-    hue: 318,
-  },
-]
-
-const STATUS_TEXT: Record<Product['status'], string> = {
-  stable: '稳定版',
-  beta: '测试版',
-  planned: '规划中',
-}
-
-export const statusText = (s: Product['status']) => STATUS_TEXT[s]
-
-function bodyOf(s: Seed) {
-  return [
-    `## ${s.name}是做什么的`,
-    '',
-    s.tagline,
-    '',
-    '## 关键点',
-    '',
-    '- 与主控保持同一套信号口径，不做二次解释',
-    '- 所有对外动作都有超时与重试，失败不会静默',
-    '- 配置改动即时生效，不用重启',
-    '',
-    '## 兼容性',
-    '',
-    '| 项目 | 要求 |',
-    '|---|---|',
-    '| 主控 EA | ≥ 7.0 |',
-    `| 版本 | ${s.version} |`,
-    '| 系统 | Windows 10 / Server 2019 以上 |',
-    '',
-    '> 升级前建议先在测试账户上跑一轮，确认信号对齐再切实盘。',
-  ].join('\n')
-}
-
-const PRODUCTS: Product[] = SEEDS.map((s, i) => {
-  const rnd = seeded(1000 + i * 37)
-  const day = 1 + Math.floor(rnd() * 28)
-
+/**
+ * 后端结构 → 前端结构（**字段映射只在这一处**）。
+ *
+ * 为什么要映射而不是让页面直接用 snake_case：
+ *   页面的模板已经在用 `p.updatedAt`；改模板要动别人的文件，改映射只动这一个文件。
+ *   **改数据层比改别人写好的模板安全。**
+ *
+ * @param item 后端返回的产品
+ * @returns 前端使用的产品结构
+ */
+function toProduct(item: ApiProduct): Product {
   return {
-    id: i + 1,
-    slug: s.slug,
-    name: s.name,
-    version: s.version,
-    tagline: s.tagline,
-    status: s.status,
-    tags: s.tags,
-    body: bodyOf(s),
-    hue: s.hue,
-    updatedAt: `2026-09-${String(day).padStart(2, '0')}`,
+    id: item.id,
+    slug: item.slug,
+    name: item.name,
+    version: item.version,
+    tagline: item.tagline,
+    status: item.status,
+    tags: item.tags ?? [],
+    hue: item.hue ?? 200,
+    updatedAt: (item.updated_at ?? '').slice(0, 10),
+    bodyHtml: item.body_html ?? '',
+    bodyMd: item.body_md ?? '',
   }
-})
-
-/** ← GET /api/v1/public/products */
-export function fetchProducts(): Product[] {
-  return PRODUCTS
 }
 
-/** ← GET /api/v1/public/products/{slug} */
-export function fetchProduct(slug: string): Product | null {
-  return PRODUCTS.find((p) => p.slug === slug) ?? null
+/**
+ * 产品列表（**不分页**）。
+ *
+ * 边界/注意：
+ *   官网的产品是**精选展示**，量级几十个以内，后端也不分页（见 `02-content.md` 的姊妹决策）。
+ *   所以这里直接返回数组，调用方不需要关心 `total`。
+ *
+ * @returns 产品数组（按后端给的顺序）
+ * @throws ApiError 后端不可用或返回非 2xx
+ */
+export async function fetchProducts(): Promise<Product[]> {
+  const data = await apiRequest<{ items: ApiProduct[] }>('/api/v1/public/products')
+
+  return (data.items ?? []).map(toProduct)
+}
+
+/**
+ * 单个产品（带正文）。
+ *
+ * @param slug 产品标识
+ * @returns 产品（含 `bodyHtml`）
+ * @throws ApiError 不存在 / 后端不可用
+ */
+export async function fetchProduct(slug: string): Promise<Product> {
+  const data = await apiRequest<{ product: ApiProduct }>(
+    `/api/v1/public/products/${encodeURIComponent(slug)}`,
+  )
+
+  return toProduct(data.product)
+}
+
+/**
+ * 产品阶段的中文名。
+ *
+ * 边界/注意：
+ *   后端**已经给了** `status_label`（中文），但页面现在传的是 `status` 短键，
+ *   所以这里保留一份映射 —— 两边文案要一致，改的时候别只改一处。
+ *
+ * @param status 阶段短键（stable / beta / planned）
+ * @returns 中文名（认不出就原样返回）
+ */
+export function statusText(status: string): string {
+  const map: Record<string, string> = {
+    stable: '稳定版',
+    beta: '测试版',
+    planned: '规划中',
+  }
+
+  return map[status] ?? status
 }

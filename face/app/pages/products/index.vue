@@ -1,16 +1,21 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed } from 'vue'
 import { fetchProducts, statusText } from '~/composables/useProduct'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
- * 产品列表（/products）—— **从上到下**一列，共 10 个。
+ * 产品列表（/products）—— **从上到下**一列。
+ *
+ * **数据来自数据库**（`/api/v1/public/products`），不再是本地假数据。
+ * 用 `useAsyncData`：服务端预取 + 结果带给客户端，hydration 不会二次请求、也不会不一致。
  *
  * 为什么用纵向列表而不是卡片网格：产品之间是"同一套东西的不同部件"的关系，
  * 竖着排读起来是一条线；横着摊成网格反而像一堆互不相干的商品。
  */
 
-const products = ref(fetchProducts())
+const { data, error, pending } = await useAsyncData('products:list', () => fetchProducts())
+
+const products = computed(() => data.value ?? [])
 
 /** 状态标签的色调：稳定=青、测试=金、规划=灰 */
 const statusClass = (s: string) => `is-${s}`
@@ -27,7 +32,12 @@ const statusClass = (s: string) => `is-${s}`
         </p>
       </header>
 
-      <ol class="list">
+      <!-- 加载中 / 失败 / 空：三种状态都要有，否则接口一挂就是一片空白 -->
+      <p v-if="pending" class="state">正在读取…</p>
+      <p v-else-if="error" class="state is-error">产品没能加载出来：{{ error.message }}</p>
+      <p v-else-if="products.length === 0" class="state">还没有上架任何产品。</p>
+
+      <ol v-else class="list">
         <li
           v-for="(p, i) in products"
           :key="p.id"

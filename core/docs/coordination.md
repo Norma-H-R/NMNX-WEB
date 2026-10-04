@@ -104,13 +104,33 @@ face/cr*.png
 
 ### 待处理（**接手的人先看这里**）
 
+> 更新于 2026-10-04 · 主链
+
 ```
-🟠 41 个文件未提交（core 17 / admin 10 / face 14）—— 先别动代码，先提交
-🟠 face/cr*.png 5 张验证截图应加 .gitignore（别提交）
+✅ 已解决：41 个文件已提交（77dc846）；face/cr*.png 已加 .gitignore 并删除；
+           工作区 git status = 0
+
+🔴 **最重要的一条发现**：官网的数据层**大部分还是假数据** ❌
+   后台侧 B 链确实接了真数据（BlogView / PermissionManager / RolePermissionPanel），
+   但 **face 的 composable 仍在本地造数**：
+     face/app/composables/useProduct.ts  ← 文件第 2 行自己写着「（当前是假数据）」
+     face/app/composables/useForum.ts    ← 待核
+     face/app/composables/useBlog.ts     ← 待核
+   用户要的"页面不再是死数据"，**官网这一侧当时并未实现**。
+   → **参照实现已就绪：`face/app/composables/usePosts.ts`**（零假数据，全走 API）
+      + `pages/articles/index.vue`、`pages/articles/[slug].vue`（用 `useAsyncData`）
+     改法：删掉 `seeded()` 造数 → `apiRequest` 打 `/api/v1/public/*`；
+     页面里的 `ref(fetchX())`（同步）要改成 `await useAsyncData(...)`。
+
+🟠 文章（02）：后端 ✅ 6 条路由（article.* 分档）；官网 ✅ 已接真数据（主链，实测 view_count 真实 +1）；
+            后台 ArticleView / PostManager 由 B 链写到一半且**未验证**
 🟠 security.md 的 P0-2（CommentNode.vue 的 v-html → 存储型 XSS）仍未修
-🟠 文章：后端已通（6 条路由），前端 ArticleView/PostManager 由 B 链写到一半即停
 🔴 security.md 的 P0-1（6 条 RBAC 写接口漏挂 permission:system.role）仍在
+⛔ 测试：文章/论坛/产品/博客的接口**一条测试都没有**（铁律 4 第 5 步被跳过）
+⛔ media（15）四张表未建（设计已定，见 modules/15-media.md）
+⛔ moments / announcements（02 剩余两块）未建
 ```
+
 
 ---
 
