@@ -13,6 +13,7 @@ use App\Modules\Content\Http\Controllers\PublicPostController;
 use App\Modules\Forum\Http\Controllers\AdminForumController;
 use App\Modules\Forum\Http\Controllers\MemberForumController;
 use App\Modules\Forum\Http\Controllers\PublicForumController;
+use App\Modules\Member\Http\Controllers\AdminUserController;
 use App\Modules\Member\Http\Controllers\MemberAuthController;
 use App\Modules\Product\Http\Controllers\AdminProductGrantController;
 use App\Modules\Product\Http\Controllers\MemberProductController;
@@ -296,6 +297,24 @@ Route::prefix('v1')->group(function () {
             Route::patch('/posts/{post}', [AdminPostController::class, 'update'])->middleware('permission:article.edit');
             Route::post('/posts/{post}/publish', [AdminPostController::class, 'publish'])->middleware('permission:article.publish');
             Route::delete('/posts/{post}', [AdminPostController::class, 'destroy'])->middleware('permission:article.delete');
+
+            /*
+            | 用户管理（统筹盘点缺口 #1 的**读**接口）。
+            |
+            | 之前后台的「用户管理」页与「用户详情」抽屉**完全停在 mock/users.ts** ——
+            | users 表早在库里、权限体系也是真的，唯独没有任何后台读取入口。
+            |
+            | ⚠️ 权限刻意分两档（照 RbacSeeder 的语义）：
+            |      `user.read`   → 列表（浏览用户）
+            |      `user.detail` → 详情（"查看完整资料与业务数据"，含邮箱手机授权轨迹）
+            |
+            | ⚠️ **写接口刻意还没做**（改身份 / 配权限 / 封禁 / 禁言）：
+            |    其中"给他人授予权限"是提权最敏感的入口，而全项目至今没有写 user_permissions
+            |    的代码。它要单独一轮设计（不许改自己角色、不许改 owner、服务层再校验一次），
+            |    见 AdminUserController 的类注释与 docs/security.md 的 P1-3。
+            */
+            Route::get('/users', [AdminUserController::class, 'index'])->middleware('permission:user.read');
+            Route::get('/users/{user}', [AdminUserController::class, 'show'])->middleware('permission:user.detail');
 
             /*
             | 博客管理（模块 10 R19）。
