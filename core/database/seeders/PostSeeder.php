@@ -24,8 +24,13 @@ declare(strict_types=1);
 namespace Database\Seeders;
 
 use App\Modules\Content\Models\Post;
+use App\Modules\Support\Html;
 use App\Modules\Support\Markdown;
+use App\Modules\Support\Models\Category;
+use App\Modules\Support\Models\Tag;
+use App\Modules\Support\Services\TaxonomyService;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Str;
 
 final class PostSeeder extends Seeder
 {
@@ -141,20 +146,26 @@ final class PostSeeder extends Seeder
      *
      * 边界/注意：
      *   1. **幂等**：按 `slug` 更新，重复跑不会堆重复文章。
-     *   2. `body_html` 走 `Support\Markdown`（**全项目唯一渲染入口**）——
-     *      与真实写入路径一致，不会出现"种子数据绕过了安全过滤"。
+     *   2. 正文仍先写成 Markdown 再渲染，但**落到 `body_html`（唯一正文列）**，
+     *      并且**再走一遍 `Support\Html`** —— 与真实写入路径同一条链，
+     *      不会出现"种子数据绕过了安全过滤"这种只有演示环境才有的假安全。
      *   3. 三种状态都造了样本（published / draft / hidden）：
      *      这样才能看出**后台能看到全部、官网只看得到已发布**这个区别。
      *   4. `author_id` 留空 —— 演示数据不属于某个具体管理员（真实发布时会写入当前管理员）。
+     *   5. ⚠️ **分类与标签不再是列**（2026-10-04 结构变更）：
+     *      先确保字典项存在（找不到就按名字建一个），再调
+     *      `TaxonomyService::syncCategories()` / `syncTags()` 挂上去 ——
+     *      走的是**跟后台接口完全一样的那条路径**，所以 `use_count` 也是对的。
      *
      * @return void
      *
-     * @version 0.1.0
+     * @version 0.2.0
      * @since   2026-10-04
      * @todo    无
      */
     public function run(): void
     {
+        $taxonomy = app(TaxonomyService::class);
         $index = 0;
 
         foreach (self::POSTS as $slug => [$title, $category, $tags, $status, $pinned, $excerpt]) {
@@ -165,11 +176,8 @@ final class PostSeeder extends Seeder
                 [
                     'title' => $title,
                     'excerpt' => $excerpt,
-                    'body_md' => $bodyMd,
-                    // 与真实写入同一路径渲染（不绕过安全过滤）
-                    'body_html' => Markdown::toHtml($bodyMd),
-                    'category' => $category,
-                    'tags' => $tags,
+                    // 与真实写入同一条链：Markdown → HTML → 消毒
+                    'body_html' => Html::sanitize(Markdown::toHtml($bodyMd)),
                     'status' => $status,
                     'published_at' => $status === Post::STATUS_PUBLISHED
                         ? now()->subDays(count(self::POSTS) - $index)
@@ -183,6 +191,26 @@ final class PostSeeder extends Seeder
                 'view_count' => 40 + $index * 13,
             ])->save();
 
+            // 分类：按 slug 找已有字典项（`notice` / `guide` 这些 TaxonomySeeder 已经建过）
+            $categoryId = Category::query()->where('slug', $category)->value('id');
+
+            if ($categoryId === null) {
+                $categoryId = Category::query()->create([
+                    'slug' => $category,
+                    'name' => $category,
+                    'description' => '',
+                    'hue' => 200,
+                    'is_private' => false,
+                    'sort' => 0,
+                ])->getKey();
+            }
+
+            $taxonomy->syncCategories($post, [(int) $categoryId], allowPrivate: true);
+
+            // 标签：按**名字**找（字典里的标签是中文名 + 英文 slug，按 slug 找会对不上）
+            $tagIds = array_map(fn (string $name): int => $this->tagId($name), $tags);
+            $taxonomy->syncTags($post, $tagIds, allowPrivate: true);
+
             $index++;
         }
 
@@ -193,6 +221,43 @@ final class PostSeeder extends Seeder
             Post::query()->where('status', Post::STATUS_DRAFT)->count(),
             Post::query()->where('status', Post::STATUS_HIDDEN)->count(),
         ));
+    }
+
+    /**
+     * 取（必要时新建）一个标签的 id。
+     *
+     * 用法：
+     *   $id = $this->tagId('性能');   // 命中字典里已有的「性能」
+     *
+     * 边界/注意：
+     *   1. **按名字命中，不按 slug**：`TaxonomySeeder` 里的标签是
+     *      「中文名 + 英文 slug」（`性能` / `performance`），
+     *      而这里拿到的是中文名。按 slug 找会把 `性能` 再建一遍。
+     *   2. 新建时 slug 用 `Str::slug()`，中文转不出可读 slug 时退回短哈希 ——
+     *      `slug` 是唯一键，**空串第二次插入就撞车**。
+     *   3. 刻意**不写 `use_count`**：它是冗余计数，由 `syncTags()` 同事务维护。
+     *
+     * @param  string  $name  标签显示名
+     * @return int  标签 id
+     *
+     * @version 0.2.0
+     * @since   2026-10-04
+     * @todo    无
+     */
+    private function tagId(string $name): int
+    {
+        $slug = Str::slug($name);
+
+        $tag = Tag::query()->firstOrCreate(
+            ['name' => $name],
+            [
+                'slug' => $slug !== '' ? $slug : 'tag-'.substr(md5($name), 0, 8),
+                'is_private' => false,
+                'sort' => 0,
+            ],
+        );
+
+        return (int) $tag->getKey();
     }
 
     /**

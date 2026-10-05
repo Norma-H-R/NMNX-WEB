@@ -63,6 +63,11 @@ class DatabaseSeeder extends Seeder
 
             // 前台测试会员（手机号 11111 / 密码 11111），前后端联调直接用。
             MemberSeeder::class,
+
+            // 全局分类与标签的初始字典（文章 / 博客 / 论坛共用同一套）。
+            // 排在内容类 Seeder **之前** —— 内容挂标签时要能查到这些字典项，
+            // 否则挂载会因"标签不存在"而报错。
+            TaxonomySeeder::class,
         ]);
     }
 }

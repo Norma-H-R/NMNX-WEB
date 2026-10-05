@@ -219,6 +219,25 @@ $table->foreignId('role_id')->comment('所属角色')->constrained('roles')->res
 > ⚠️ 鉴权**每个请求**都要读权限，靠的就是这张表的一行（不是 join 三张业务表）。
 > 换 Redis 时只需改 `CACHE_STORE`，代码不用动。
 
+**当前实际值（2026-10-05 核实）**：`CACHE_STORE=database`、`CACHE_PREFIX=nmnx`。
+⚠️ **不是 redis** —— 多处文档写"`CACHE_STORE=redis` 已配好"，那是错的。
+`core/.env` 里写明了为什么不走 Redis（Redis 进程一挂，`cache:clear` 都要卡 2 秒超时）。
+Redis 的配置项**保留但当前不会被连接**。
+
+> ⚠️ **依赖原子性的代码不用为此改成 Redis**：`database` 驱动**同样有**原子语义 ——
+> `Cache::add()` 靠 `cache` 表主键唯一约束，`Cache::lock()` 靠 `cache_locks` 表。
+> `04-client.md`（nonce 去重）与 `03-license.md`（授权缓存）都依赖这一点。
+
+### ⚠️ 两处「文档提到、代码里没有」的缓存相关虚账（2026-10-05 点名）
+
+| 文档里说 | 代码里的真相 |
+|---|---|
+| `modules/02-content.md` 的 **`ContentCache`**（缓存读写 + 失效统一入口）、`Cache::tags` | **不存在**。全仓搜 `ContentCache` / `Cache::tags` / `Cache::remember` **零命中**（唯一命中是 `PermissionRegistry` 的 `Cache::forget`，属权限缓存，与本项无关）。该文档自己已认了"尚未写"，但**目录结构图里仍把它列在「规划中」**，容易让人以为已经有了 |
+| **上传文件清理命令**（扫软删记录 + 孤儿文件） | **不存在**。`app/Console/` 目录**根本不存在**；全项目唯一的 `Command` 子类是 `Rbac/Console/GeneratePermissionDocCommand.php`。⚠️ 但 `uploads` 表的**软删只是标记，盘上文件还在** —— 所以这个命令是**待做项**，不是虚账 |
+
+> 两者的区别重要：**第一行是"文档写错了"（该先改文档）**，
+> **第二行是"没做"（该排期做）**。混在一起会让后来的人分不清该改哪个。
+
 ### `jobs` / `job_batches` / `failed_jobs`
 
 | 表.字段 | 说明 |
