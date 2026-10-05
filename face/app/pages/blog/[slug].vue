@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { fetchAuthor, fetchPublicBlog, fetchPublicBlogs, reactToBlog, type Blog, type BlogAttachment } from '~/composables/useBlog'
+import { fetchAuthorLive, fetchPublicBlog, fetchPublicBlogs, reactToBlog, type Blog, type BlogAttachment } from '~/composables/useBlog'
 import { useAccount } from '~/composables/useAccount'
 import { ApiError } from '~/composables/useApi'
 import { goWithVeil } from '~/composables/usePageLink'
@@ -17,7 +17,7 @@ import { goWithVeil } from '~/composables/usePageLink'
  *    此处 `v-html` 因此是安全的 —— **别把这个写法抄到吃用户输入的地方**
  *    （`security.md` 的 P0-2 就是评论那里抄错了）。
  *
- * ⚠️ 左侧作者卡用的 `fetchAuthor` **仍是假数据**（作者接口还没接），见 coordination.md。
+ * 左侧那张作者卡走 `GET /public/authors/{id}` —— **已经是真数据**。
  */
 
 const route = useRoute()
@@ -33,22 +33,45 @@ const { data: allBlogs } = await useAsyncData('blog:list', () => fetchPublicBlog
 /** 正文：后端渲染好的 HTML（**不再自己 `marked.parse`** —— 那是一条 XSS 路子） */
 const html = computed(() => blog.value?.bodyHtml ?? '')
 
-/** 作者的公开资料 —— 左侧那张悬浮卡（**仍是前端造的**，作者接口未接真数据） */
-const author = computed(() => {
-  const b = blog.value
+/**
+ * 作者的公开资料 —— 左侧那张悬浮卡。**真接口**（`GET /public/authors/{id}`）。
+ *
+ * 博客先到、作者后到，所以这里用 `watch: [blog]` 挂在博客上：
+ * 博客一有作者 id 就自动去取，不用自己写"等博客加载完再请求"那套。
+ * 取不到（作者被删等）时卡片整块不渲染，不影响正文 —— 所以不抛错。
+ */
+const { data: author } = await useAsyncData(
+  () => `blog:author:${blog.value?.author.id ?? 0}`,
+  async () => {
+    const id = blog.value?.author.id
+    if (!id) return null
 
-  // 把作者名一起传下去：作者接口没接之前，fetchAuthor 要靠它兜底，
-  // 否则库里来的作者 id 在假数据池里找不到，卡片就不显示了
-  return b ? fetchAuthor(b.author.id, b.author.name) : null
-})
+    try {
+      return await fetchAuthorLive(id)
+    } catch {
+      return null
+    }
+  },
+  { watch: [blog] },
+)
 
 /**
  * 这篇是不是我写的 —— 决定返回按钮回哪儿。
  * 「我的博客」和「公共博客」是两个地方，写死了就会把人送错。
  */
-const { logged, user } = useAccount()
+const { logged, sessionReady, user } = useAccount()
 
-const isMine = computed(() => logged.value && !!blog.value && blog.value.author.id === user.id)
+/**
+ * 判断时把 `sessionReady` 和 `user.id` 一起要上。
+ *
+ * `logged` 在 `restoreSession` 的**同步段**（读 localStorage）就变 true 了，
+ * 而 `user.id` 要等**异步段** `/me` 回来才填上。只看 `logged` 的话，
+ * 这中间有一小段"已登录但 id 还是 null"的窗口 —— 本人打开自己的博客
+ * 会看到返回按钮先显示"全部博客"、闪一下才变成"我的博客"。
+ */
+const isMine = computed(
+  () => sessionReady.value && logged.value && !!user.id && blog.value?.author.id === user.id,
+)
 
 /**
  * 相关推荐：同 tag 的前 3 篇。
@@ -89,6 +112,14 @@ const reacted = ref<{ liked: boolean, favorited: boolean, blocked: boolean }>({
 /** 会员令牌 + 互动失败原因（未登录不发请求、失败要有话可说） */
 const { token } = useAccount()
 const reactError = ref('')
+
+/**
+ * 评论总数 —— **和评论树读同一个接口**，所以两边永远对得上。
+ *
+ * 以前这里是 `ref(0)` 靠评论树 emit 上来，结果 SSR 阶段拿不到值，
+ * 页面上一直显示 0 条（详见 `useCommentCount` 的注释）。
+ */
+const { total: commentCount } = useCommentCount('blog', computed(() => blog.value?.id))
 
 /*
  * 初始状态**来自服务端**：详情接口带 `mine`（"我点过没"）。
@@ -169,11 +200,17 @@ useHead(() => ({
             <div class="who__banner" :class="{ 'is-empty': !author.banner }">
               <img v-if="author.banner" :src="author.banner" alt="" />
               <span v-else class="ph" aria-hidden="true" />
-            </div>
 
-            <span class="who__avatar" :style="{ '--h': author.hue }">
-              {{ author.name.charAt(0) }}
-            </span>
+              <!--
+                头像放在头图**里面**、靠 bottom + translate 骑在下沿上。
+                以前它是相对整张卡绝对定位，top 写了个 calc 算头图高度 ——
+                那算错了（算出 128px，比头图自身还高），头像就被推到下方压住了名字。
+                这样写不依赖卡片宽度，头图多高都骑得准。
+              -->
+              <span class="who__avatar" :style="{ '--h': author.hue }">
+                {{ author.name.charAt(0) }}
+              </span>
+            </div>
 
             <div class="who__body">
               <p class="who__name">{{ author.name }}</p>
@@ -212,6 +249,9 @@ useHead(() => ({
             <span>{{ dateText(blog.publishedAt) }}</span>
             <span class="dot">·</span>
             <span>{{ blog.stats.view }} 阅读</span>
+            <!-- 评论数由评论树报上来（见 commentCount 的说明），发完评论就地变 -->
+            <span class="dot">·</span>
+            <span>{{ commentCount }} 条评论</span>
           </div>
         </header>
 
@@ -248,6 +288,14 @@ useHead(() => ({
             <span class="rbtn__i">⊘</span> 不想再看 {{ blog.stats.block }}
           </button>
         </div>
+
+        <!--
+          互动失败的原因。
+          ⚠️ 以前 `reactError` 只赋值、**模板里没有位置** —— 点赞失败时
+          数字会回滚（乐观更新那套生效 ✓），但用户看不到"为什么不成功"，
+          只会以为"点了没反应"。CommentThread 那边早就补了，这里一直漏着。
+        -->
+        <p v-if="reactError" class="react-err" role="status">{{ reactError }}</p>
 
         <!-- 正文：Markdown 渲染（XSS 说明见脚本顶部） -->
         <article class="prose" v-html="html" />
@@ -287,7 +335,11 @@ useHead(() => ({
         </div>
 
           <!-- 评论：插件，只认 targetType / targetId（论坛、文章将来插同一套） -->
-          <CommentThread target-type="blog" :target-id="blog.id" />
+          <CommentThread
+            :target-type="'blog'"
+            :target-id="blog.id"
+            @count="commentCount = $event"
+          />
 
           <!-- 相关推荐 -->
           <div v-if="related.length" class="rel">
@@ -348,6 +400,8 @@ useHead(() => ({
 }
 
 .who__banner {
+  /* 头像相对它定位（骑在下沿上） */
+  position: relative;
   aspect-ratio: 16 / 7;
   background: #0b0f1a;
 }
@@ -374,8 +428,10 @@ useHead(() => ({
 
 .who__avatar {
   position: absolute;
-  top: calc(16 / 7 * 264px / 4 - 22px);
+  /* 骑在头图下沿上：贴着底、再往下挪自己的一半 */
   left: 16px;
+  bottom: 0;
+  translate: 0 50%;
   display: grid;
   place-items: center;
   width: 46px;
@@ -389,7 +445,8 @@ useHead(() => ({
 }
 
 .who__body {
-  padding: 16px;
+  /* 上面留够：头像骑下来会吃掉约半个身位，不留就会压到名字上 */
+  padding: 30px 16px 16px;
 }
 
 .who__name {
@@ -539,6 +596,17 @@ useHead(() => ({
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 16px;
+}
+
+/* 互动失败提示：紧跟在按钮下面一行 */
+.react-err {
+  margin-top: 10px;
+  padding: 9px 14px;
+  border: 1px solid rgba(255, 155, 155, 0.3);
+  border-radius: 10px;
+  background: rgba(255, 155, 155, 0.07);
+  font-size: 12.5px;
+  color: #ffb4b4;
 }
 
 .rbtn {

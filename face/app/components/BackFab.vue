@@ -26,8 +26,20 @@ const props = withDefaults(
 const canBack = ref(false)
 
 onMounted(() => {
-  // 历史里只有当前这一条时，back() 会把人踢出站外，所以先判断一下
-  canBack.value = window.history.length > 1
+  /*
+   * 只认**站内**的上一页。
+   *
+   * 不能只看 `history.length` —— 它把新标签页的 `about:blank`、以及从别站跳过来的
+   * 那一页也算进去。对着这类访客调 `back()`，人就**退出站点**了。
+   * 所以用 `referrer` 卡一道：同源才算"有来路"。
+   *
+   * 站内跳转一律入历史，所以这条路覆盖了绝大多数情况；
+   * 剩下的一律走 fallback，而 fallback 现在会按上下文算（见各页的传参）。
+   */
+  const ref = typeof document !== 'undefined' ? document.referrer : ''
+  const sameOrigin = !!ref && ref.startsWith(window.location.origin)
+
+  canBack.value = sameOrigin && window.history.length > 1
 })
 
 const target = computed(() => (canBack.value ? null : props.fallback))

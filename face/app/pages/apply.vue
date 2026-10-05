@@ -1,4 +1,7 @@
 <script setup lang="ts">
+
+// 需要登录 —— 守卫见 app/middleware/auth.ts
+definePageMeta({ middleware: 'auth' })
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ApiError, apiRequest } from '~/composables/useApi'
 import { goWithVeil } from '~/composables/usePageLink'
@@ -131,22 +134,13 @@ async function submit() {
         </p>
       </header>
 
-      <!-- 没登录：只有这一句提示，看不到表 -->
-      <div v-if="sessionReady && !logged" class="gate rv" v-reveal>
-        <span class="gate__icon" aria-hidden="true">🔒</span>
-        <h2 class="gate__t">还不能申请</h2>
-        <p class="gate__p">
-          测试资格只发给注册用户 —— 我们要按账户发放授权，也方便后续联系你。
-          <br >
-          先注册一个账号，回来就能填表了。
-        </p>
-        <a class="btn" href="/account" @click="goWithVeil($event, '/account')">
-          <span>去注册 / 登录</span>
-        </a>
-      </div>
-
-      <!-- 已登录：表格 -->
-      <template v-else-if="logged">
+      <!--
+        未登录的拦截交给**中间件**了（见 app/middleware/auth.ts，以及本文件顶部的
+        definePageMeta）。所以这一页不再画"请先登录"的卡片 —— 到不了这儿的人
+        在导航时就被送去 /account 了；留着两套判断反而容易打架。
+        这个 `v-if="logged"` 只当兜底：万一守卫没生效，宁可白页也别渲染表单。
+      -->
+      <template v-if="logged">
         <!-- 提交成功 -->
         <div v-if="sent" class="done rv" v-reveal>
           <span class="done__icon" aria-hidden="true">✓</span>
@@ -279,34 +273,6 @@ async function submit() {
 }
 
 /* ---------------------------- 未登录的闸门 ---------------------------- */
-.gate {
-  max-width: 560px;
-  margin-top: clamp(24px, 3vw, 36px);
-  padding: clamp(26px, 3vw, 38px);
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.01));
-  text-align: center;
-}
-
-.gate__icon {
-  display: block;
-  font-size: 26px;
-}
-
-.gate__t {
-  margin-top: 12px;
-  font-size: 18px;
-  font-weight: 500;
-}
-
-.gate__p {
-  margin: 10px 0 22px;
-  font-size: 13.5px;
-  line-height: 1.9;
-  color: var(--muted);
-}
-
 /* ---------------------------- 表格 ---------------------------- */
 .sheet {
   margin-top: clamp(22px, 2.6vw, 32px);

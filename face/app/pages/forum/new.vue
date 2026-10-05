@@ -1,4 +1,7 @@
 <script setup lang="ts">
+
+// 需要登录 —— 守卫见 app/middleware/auth.ts
+definePageMeta({ middleware: 'auth' })
 import { computed, ref, watch } from 'vue'
 import { marked } from 'marked'
 import { fetchPublicBoards, type Board } from '~/composables/useForum'
@@ -65,6 +68,12 @@ async function submit() {
     return
   }
 
+  /*
+   * 到这一步正常来说一定是登录的（守卫在中间件里，见本文件顶部的 definePageMeta）。
+   * 保留这一手有两个用处：
+   *   · 守卫万一失效时兜底 —— 别让请求带着 null 出去
+   *   · 把 `token.value` 从 `string | null` **收窄成 `string`**，下面的请求要用
+   */
   if (token.value === null) {
     error.value = '请先登录再发帖。'
 

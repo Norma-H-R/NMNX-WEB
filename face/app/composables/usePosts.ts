@@ -6,26 +6,51 @@
  *   而**这里不造任何数据** —— 页面拿到的每一个字都来自数据库。
  *   这是"从数据库向外调"的参照实现：其余三个模块照这个改即可。
  *
- * 两条约定（照抄即可，别改）：
+ * 三条约定（照抄即可，别改）：
  *   1. **只出已发布** —— 后端已经做了（草稿与已下架返回 404），前端不要再自己判一遍；
- *   2. **正文吃 `body_html`，绝不自己解析 Markdown** ——
- *      服务端渲染时已经做了 XSS 过滤（`Support\Markdown`，`html_input=strip`）。
- *      前端自己 `marked.parse()` 等于把过滤绕过去了。
+ *   2. **正文吃 `body_html`，绝不自己解析** ——
+ *      服务端落库前已经过白名单消毒（`Support\Html`）。
+ *      前端自己 `innerHTML = …` 之外的处理（比如再渲染一遍 Markdown）等于绕开过滤。
+ *   3. **分类与标签是对象数组**（2026-10-04 结构变更）：
+ *      从"字符串短键"变成了 `{ id, slug, name, hue }` —— **显示名直接用 `name`**，
+ *      前端不再维护"短键 → 中文名"的映射表（那种表必然和后端漂移）。
+ *      `hue` 也一起给，官网可以按分类上色（那是"高科技感"的一部分）。
  *
- * @version 0.1.0
+ * @version 0.2.0
  * @since 2026-10-04
  */
 
 import { apiRequest } from './useApi'
+
+/** 内容上挂的一个分类（全局字典项，文章/博客/论坛共用同一份） */
+export interface PostCategory {
+  id: number
+  slug: string
+  name: string
+  description: string
+  /** 主题色相 0-360 */
+  hue: number
+  sort: number
+}
+
+/** 内容上挂的一个标签 */
+export interface PostTag {
+  id: number
+  slug: string
+  name: string
+  use_count: number
+  sort: number
+}
 
 /** 一篇文章（**与 core 的 `PublicPostController::present()` 逐字对齐**） */
 export interface Post {
   slug: string
   title: string
   excerpt: string
-  /** 用途分类；公告用 `notice`。后端是自由字符串，不限定枚举 */
-  category: string
-  tags: string[]
+  /** 挂在这篇文章上的全局分类（可能多个） */
+  categories: PostCategory[]
+  /** 挂在这篇文章上的全局标签（**私有的不会出现在这里**，后端已过滤） */
+  tags: PostTag[]
   author: { name: string } | null
   is_pinned: boolean
   view_count: number
@@ -43,7 +68,9 @@ export interface PostListResult {
 }
 
 export interface PostQuery {
+  /** 分类 **slug**（如 `guide`）—— 不是 id，公开 URL 要可读可分享 */
   category?: string
+  /** 标签 slug */
   tag?: string
   keyword?: string
   page?: number
@@ -101,7 +128,7 @@ export async function fetchPosts(query: PostQuery = {}): Promise<PostListResult>
  *   免得泄漏"有这么一篇还没发布"。调用方按普通 404 处理即可。
  *
  * @param slug 文章标识
- * @returns 文章（含服务端渲染好的正文 HTML）
+ * @returns 文章（含服务端消毒好的正文 HTML）
  * @throws ApiError 不存在 / 未发布 / 后端不可用
  */
 export async function fetchPost(slug: string): Promise<Post> {
@@ -113,13 +140,27 @@ export function dateText(iso: string | null): string {
   return iso ? iso.slice(0, 10) : ''
 }
 
-/** 分类的中文名（后端存短键，显示在后端改文案不用改前端） */
-export function categoryText(category: string): string {
-  const map: Record<string, string> = {
-    general: '说明',
-    guide: '指南',
-    notice: '公告',
-  }
+/**
+ * 取"主分类"的显示名（列表卡片上只放一个）。
+ *
+ * 边界/注意：
+ *   一篇文章可以挂多个分类，但**列表卡片的位置只够放一个**。
+ *   这里取排序后的第一个（后端已按 `sort` 排好），没有分类就返回空串 ——
+ *   调用方用 `v-if` 判断，别显示一个 "undefined"。
+ *
+ * @param categories 文章的分类数组
+ * @returns 主分类名，没有则空串
+ */
+export function primaryCategory(categories: PostCategory[] | undefined): string {
+  return categories?.[0]?.name ?? ''
+}
 
-  return map[category] ?? category
+/**
+ * 取"主分类"的主题色相（官网按它给那一小块文字上色）。
+ *
+ * @param categories 文章的分类数组
+ * @returns 0-360 的色相；没有分类时给一个中性值
+ */
+export function primaryHue(categories: PostCategory[] | undefined): number {
+  return categories?.[0]?.hue ?? 200
 }

@@ -33,12 +33,13 @@ const dir = [
   // 原来这里是「观摩领取」和「测试领取」两项，用户要求合成一项，
   // 落到一个**独立的申请页**上 —— 那页有张表，填完个人信息我们联系他发资格
   { label: '测试资格申请领取', href: '/apply' },
-  { label: '项目介绍', href: '#about' },
-  { label: '产品介绍', href: '#capability' },
+  // 「项目介绍」按要求删掉了（这块要重做，等定下来再加回来）；
+  // 「回测报告」挪进了产品介绍页（/products）—— 它是产品线的入口，放页脚不合适。
+  // 「产品介绍」原来指向首页锚点 #capability，现在有独立页了，改成 /products
+  { label: '产品介绍', href: '/products' },
   { label: '问题反馈', href: '#contact' },
   { label: '博客', href: '/blog' },
   { label: '论坛', href: '/forum' },
-  { label: '回测报告', href: '/reports' },
   { label: '文章', href: '/articles' },
 ]
 

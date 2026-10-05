@@ -91,6 +91,49 @@ const { unreadAnnouncements, unreadReplies, loadRead } = useNotices()
 // 吸顶标题：真正显示它的是这里（top bar），状态由详情页的 <StickyTitle> 写进来
 const { text: stickyText, shown: stickyShown } = useStickyTitle()
 
+// ---------------------------------------------------------------------------
+// 全站公告横幅的高度
+//
+// 页头是 `position: fixed; top: 0`，而横幅在它**上面** —— 不同步的话横幅会被
+// 整个盖住。所以这里把横幅的实高量出来，让页头往下让。
+//
+// 不用 `onMounted` 量一次就完：横幅是"客户端才渲染"的（要读 localStorage），
+// 挂载时机比页头晚；而且用户点 × 关掉之后高度要变回 0。
+// 所以用 ResizeObserver 盯着它，谁变跟谁。
+// ---------------------------------------------------------------------------
+const barSlot = ref(null)
+const barHeight = ref('0px')
+
+/*
+ * ⚠️ 本文件是 `<script setup>`（**没有 `lang="ts"`**），所以这里**不能写 TS 语法** ——
+ *    写成 `let barObserver: ResizeObserver | null = null` 会报
+ *    "Missing semicolon"（报错位置还特别误导，指着变量声明那一行）。
+ *    纯 JS 声明 + 注释说明类型就够了。
+ */
+let barObserver = null
+
+function measureBar() {
+  barHeight.value = `${barSlot.value?.offsetHeight ?? 0}px`
+}
+
+onMounted(() => {
+  measureBar()
+
+  if (barSlot.value && typeof ResizeObserver !== 'undefined') {
+    barObserver = new ResizeObserver(measureBar)
+    barObserver.observe(barSlot.value)
+  }
+
+  // ResizeObserver 盯的是"元素尺寸"，而横幅是 v-if 进出 DOM 的，
+  // 进出那一刻尺寸可能还没变 —— 补一次下一帧的测量兜住这个间隙。
+  requestAnimationFrame(measureBar)
+})
+
+onBeforeUnmount(() => {
+  barObserver?.disconnect()
+  barObserver = null
+})
+
 /** 逐字翻入用。过长就截断 —— 拆成 span 之后 text-overflow 就失效了 */
 const stickyChars = computed(() => {
   const all = Array.from(stickyText.value)
@@ -245,7 +288,38 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <header ref="headerRef" class="hdr" :class="{ 'is-solid': solid }">
+<!--
+  全站公告横幅 —— **在 top bar 之上**，页面最顶部那一条（用户明确要求的位置）。
+
+  ⚠️ 这两行的**顺序和定位都不能随便动**：
+
+  1. 横幅放在 <header> **外面且在前面**：
+     语义上它不属于导航；而且 header 是 `position: fixed` 的，
+     塞进 header 里会让它的高度算进导航尺寸、把毛玻璃的计算搞乱。
+
+  2. **header 的 `top` 直接绑横幅的高度**（不是走 CSS 变量）：
+     header 是 `fixed; top: 0` —— 不管横幅在不在，它都钉在视口最顶上。
+     不往下让的话，横幅会被 header **整个盖住**。
+
+     ⚠️ 一开始想用 `--bar-h` 变量传下去，**但那是错的**：
+        变量设在包装层上，而 header 是它的**兄弟节点** —— CSS 变量只沿 DOM 树
+        向下继承，兄弟之间读不到。结果 header 拿到的永远是回退值 0，
+        横幅照旧被盖住。（页头内联样式里会看到 `top: var(--bar-h, 0px)`
+        一直没解析出真值，就是这个原因。）
+        所以直接把计算好的像素值绑到 header 的 top 上。
+
+  3. 横幅 `v-if` 掉（没公告 / 关过了）时高度算 0，header 自动回到 top: 0。
+-->
+<div ref="barSlot" class="hdr__bar-slot">
+  <SiteNoticeBar />
+</div>
+
+<header
+  ref="headerRef"
+  class="hdr"
+  :class="{ 'is-solid': solid }"
+  :style="{ top: barHeight }"
+>
     <!-- 折射滤镜。贴图由 canvas 现画（见脚本），用 backdrop-filter: url(#hdrLens) 挂上。
          0×0 + overflow:hidden，只是为了把 defs 藏起来，不参与布局。 -->
     <svg class="hdr__defs" aria-hidden="true" focusable="false">
@@ -415,10 +489,26 @@ onBeforeUnmount(() => {
   </header>
 </template>
 
+
 <style scoped>
+/*
+ * 横幅的包装层。
+ *
+ * 它的唯一职责是**量出横幅的高度**写进 --bar-h，让下面 fixed 的页头知道自己
+ * 该从哪儿开始（横幅在上面就往下让，没横幅就是 0）。
+ *
+ * 为什么需要单独一层：横幅组件内部是 `v-if` 控制的，
+ * 高度会从 0 和 34px 之间跳；用 `:has()` 选择器不好跨浏览器写，
+ * 不如拿一个包装层的 `scrollHeight` 直接量。
+ */
+.hdr__bar-slot {
+  position: relative;
+  z-index: 51; /* 比页头（50）高一层，确保它不会被页头盖住 */
+}
+
 .hdr {
   position: fixed;
-  top: 0;
+  top: 0; /* 会被内联的 --bar-h 覆盖 */
   left: 0;
   right: 0;
   z-index: 50;

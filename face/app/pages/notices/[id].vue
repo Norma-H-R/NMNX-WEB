@@ -1,4 +1,7 @@
 <script setup lang="ts">
+
+// 需要登录 —— 同列表页，回复通知不该给未登录的人看
+definePageMeta({ middleware: 'auth' })
 import { computed, onMounted } from 'vue'
 import { useNotices } from '~/composables/useNotices'
 import { goWithVeil } from '~/composables/usePageLink'

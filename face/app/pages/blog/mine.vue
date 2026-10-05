@@ -1,4 +1,7 @@
 <script setup lang="ts">
+
+// 需要登录 —— 守卫见 app/middleware/auth.ts
+definePageMeta({ middleware: 'auth' })
 import { computed, ref } from 'vue'
 import { fetchMyBlogsLive, fetchMyStatsLive, type Blog } from '~/composables/useBlog'
 import { useAccount } from '~/composables/useAccount'
@@ -28,7 +31,13 @@ const { token, user } = useAccount()
  *    这里只是把入口摆出来 —— 用户翻到「我的博客」时找装修是本能反应，
  *    让他自己猜到"要去个人主页"太绕了。
  */
-const myHome = computed(() => `/u/${user.id}`)
+/**
+ * 装修入口的目标。
+ *
+ * ⚠️ 未登录时 `user.id` 是 undefined，直接拼字会得到 `/u/undefined` ——
+ *    点进去是 404。所以兜到用户中心（那儿才有登录入口）。
+ */
+const myHome = computed(() => (user.id ? `/u/${user.id}` : '/account'))
 
 const { data: blogsData, pending } = await useAsyncData(
   'blog:mine',
@@ -67,6 +76,7 @@ const TABS = [
   <section class="section">
     <BackFab fallback="/account" label="用户中心" />
 
+    <!-- 未登录的拦截见 app/middleware/auth.ts（本页顶部已声明 middleware） -->
     <div class="container">
       <header class="head" v-reveal="{ selector: '.rv', stagger: 0.1 }">
         <p class="eyebrow rv">我的</p>

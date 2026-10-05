@@ -1,4 +1,7 @@
 <script setup lang="ts">
+
+// 需要登录 —— 「回复通知」本来就只该登录后可见，见 useNotices.ts 的说明
+definePageMeta({ middleware: 'auth' })
 import { computed, onMounted, ref } from 'vue'
 import { useNotices } from '~/composables/useNotices'
 import { goWithVeil } from '~/composables/usePageLink'

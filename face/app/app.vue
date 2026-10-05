@@ -46,16 +46,14 @@ onMounted(() => {
   <PageVeil />
 
   <!--
-    系统公告的默认弹窗。同样挂在外壳上：任何一页进来，只要还有未读公告都会弹。
+    用户公告的弹窗（`audience = 'member'`）。
+    挂在外壳上：任何一页进来，只要还有未读的**用户公告**就会弹。
     组件自己判断该不该显示（要等读完 localStorage 才决定），所以这里无条件挂载。
+
+    ⚠️ 全站公告（`audience = 'site'`）**不走这里** —— 它在页面最顶部那条
+       滚动横幅上（`SiteNoticeBar`，挂在 `SiteHeader` 里）。
   -->
   <NoticeModal />
-
-  <!--
-    流光通知条：右侧滑入的那条。与弹窗共用同一份已读状态，
-    所以关掉哪一边，另一边也不会再提示同一条。
-  -->
-  <NoticeStack />
 </template>
 
 <style scoped>

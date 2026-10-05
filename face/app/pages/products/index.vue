@@ -83,31 +83,11 @@ const statusClass = (s: string) => `is-${s}`
       </p>
 
       <!--
-        测试资格入口 —— 放在产品列表**下方**（用户要求）。
-        逛完产品顺手就能申请，所以摆在这儿而不是塞进页头菜单。
-        整块是一个链接：够大、够显眼，也方便直接跳 /apply。
+        「申请测试」改成了**右侧悬浮条**（ApplyFab）—— 用户要求悬浮在屏幕右侧、
+        鼠标经过展开。原来摆在列表底部那一大块去掉了：
+        产品列表可能很长，滚到哪儿都看得见才是它该有的样子。
       -->
-      <a id="apply" class="apply" href="/apply" @click="goWithVeil($event, '/apply')">
-        <!-- 背景光斑：让这块从深色页面上"亮"起来，不看文字也知道是个重点 -->
-        <span class="apply__glow" aria-hidden="true" />
-
-        <span class="apply__body">
-          <span class="apply__eyebrow">限时开放</span>
-
-          <span class="apply__title">
-            测试资格<em>申请领取</em>
-          </span>
-
-          <span class="apply__desc">
-            想自己跑一遍？填个表，两个工作日内我们联系你，确认后发放测试资格。
-          </span>
-        </span>
-
-        <span class="apply__cta">
-          <span class="apply__cta-t">去申请</span>
-          <span class="apply__arrow" aria-hidden="true">›</span>
-        </span>
-      </a>
+      <ApplyFab />
     </div>
   </section>
 </template>
@@ -274,6 +254,64 @@ const statusClass = (s: string) => `is-${s}`
   margin-top: clamp(22px, 2.4vw, 30px);
   font-size: 12.5px;
   color: var(--muted);
+}
+
+/* ---------------------------- 回测报告入口 ---------------------------- */
+/* 比"测试资格"那块克制一档：它是常规入口，不需要抢注意力 */
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: clamp(16px, 1.8vw, 22px);
+  padding: clamp(16px, 2vw, 22px) clamp(18px, 2.4vw, 26px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.008));
+  transition: border-color 0.4s var(--ease), transform 0.4s var(--ease);
+}
+
+.entry:hover {
+  border-color: var(--line-strong);
+  transform: translateY(-2px);
+}
+
+.entry__body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.entry__eyebrow {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  color: var(--muted);
+}
+
+.entry__title {
+  font-size: clamp(17px, 2vw, 21px);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.entry__desc {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.entry__go {
+  flex: none;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--muted);
+  transition: transform 0.35s var(--ease), color 0.35s var(--ease);
+}
+
+.entry:hover .entry__go {
+  color: var(--cyan);
+  transform: translateX(4px);
 }
 
 /* ---------------------------- 测试资格入口 ---------------------------- */

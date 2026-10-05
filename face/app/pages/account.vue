@@ -51,6 +51,28 @@ const {
   logout: logoutAccount,
 } = useAccount()
 
+// ---------------------------------------------------------------------------
+// 从登录守卫过来的人
+//
+// 需要登录的页面被拦下时，会带上 `?redirect=<原本要去的地方>` 落到这里
+// （见 app/middleware/auth.ts）。这一页负责：顶部给一句解释，登录成功后把人送回去。
+// ---------------------------------------------------------------------------
+const route = useRoute()
+
+/** 校验过的回跳目标；空串表示"不是被拦过来的" */
+const redirectTo = computed(() => {
+  const raw = String(route.query.redirect ?? '')
+
+  /*
+   * 只认**站内路径**。
+   *
+   * `redirect` 是 URL 参数，谁都能随手填 —— `?redirect=//evil.com` 这种，
+   * 登录完直接把人送去外部站点，就是典型的"开放重定向"漏洞。
+   * 所以只放行以**单个** `/` 开头的（`//` 是协议相对 URL，算外站）。
+   */
+  return raw.startsWith('/') && !raw.startsWith('//') ? raw : ''
+})
+
 const tab = ref('login') // 'login' | 'register'（主切换）
 const way = ref('phone') // 'phone' | 'email' | 'third'（登录方式）
 const loading = ref(false)
@@ -367,6 +389,16 @@ async function submit() {
     await sleep(280)
     tab.value = 'login'
     way.value = 'phone'
+
+    /*
+     * 是被守卫拦过来的（URL 带 ?redirect=）：把人送回他本来要去的地方。
+     * 这是"未登录被拦 → 登录 → 回原地"闭环的最后一环 ——
+     * 少了它，用户登录完只会停在用户中心，还得自己重新找回去。
+     *
+     * 放在切完面板态之后：先让青光和面板切换跑起来，再跳页 ——
+     * 这样即便跳转慢一点，用户看到的是"已经登录了"，而不是卡在原表单上。
+     */
+    if (redirectTo.value) await navigateTo(redirectTo.value)
   } catch (err) {
     // 后端的 message 已经是人话（如"账号或密码不正确""邮箱 已存在。"），直接显示
     error.value = err?.message ?? (tab.value === 'register' ? '注册失败，请稍后重试' : '登录失败，请稍后重试')
@@ -420,6 +452,11 @@ function pickWay(next) {
       <Transition v-if="sessionReady" name="swap" mode="out-in">
         <!-- ================= 未登录：登录 / 注册 ================= -->
         <div v-if="!logged" key="auth" class="auth">
+          <!-- 从守卫过来的：先说清"你为什么会被送到这儿"，登录完我们带你回去 -->
+          <p v-if="redirectTo" class="from rv" v-reveal>
+            这一页要登录才能看，<b>登录后我们就带你回去</b>。
+          </p>
+
           <div class="auth__head" v-reveal="{ selector: '.rv', stagger: 0.1 }">
             <p class="eyebrow rv">用户中心</p>
             <h1 class="title rv">你的授权，<em>都在这里</em></h1>
@@ -974,6 +1011,24 @@ function pickWay(next) {
 }
 
 /* ---------------------------- 未登录：头部 ---------------------------- */
+/* 从登录守卫过来的那句话。压在登录卡上方，一行就好 —— 它是解释，不是主角 */
+.from {
+  max-width: 620px;
+  margin-bottom: clamp(14px, 1.8vw, 20px);
+  padding: 10px 16px;
+  border: 1px solid rgba(110, 231, 255, 0.28);
+  border-radius: 12px;
+  background: rgba(110, 231, 255, 0.06);
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-dim);
+}
+
+.from b {
+  color: var(--cyan);
+  font-weight: 500;
+}
+
 .auth__head {
   max-width: 620px;
 }

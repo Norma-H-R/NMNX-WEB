@@ -1,4 +1,7 @@
 <script setup lang="ts">
+
+// 需要登录 —— 守卫见 app/middleware/auth.ts
+definePageMeta({ middleware: 'auth' })
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**

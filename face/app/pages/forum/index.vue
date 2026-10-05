@@ -21,6 +21,12 @@ import { goWithVeil } from '~/composables/usePageLink'
 
 const route = useRoute()
 
+/**
+ * 工具条上那两个入口（申请版主 / 发帖）都通向"要登录"的页面，
+ * 未登录时**直接不显示** —— 让人看见一扇进不去的门，比门根本不在更糟。
+ */
+const { logged, sessionReady } = useAccount()
+
 const { data: boardsData } = await useAsyncData('forum:boards', () => fetchPublicBoards())
 const { data: postsData } = await useAsyncData('forum:posts', () => fetchPublicPosts())
 
@@ -128,9 +134,16 @@ function ago(iso: string) {
       <!-- 工具条 -->
       <div class="bar">
         <span class="bar__c">{{ posts.length }} 个帖子</span>
-        <a class="mini mini--key" href="/forum/new" @click="goWithVeil($event, '/forum/new')">
-          发帖
-        </a>
+
+        <!-- 两个入口都要登录（见那两页顶部的 middleware 声明），未登录不显示 -->
+        <template v-if="sessionReady && logged">
+          <a class="mini" href="/forum/moderator" @click="goWithVeil($event, '/forum/moderator')">
+            申请版主
+          </a>
+          <a class="mini mini--key" href="/forum/new" @click="goWithVeil($event, '/forum/new')">
+            发帖
+          </a>
+        </template>
       </div>
 
       <!-- 帖子列表 -->

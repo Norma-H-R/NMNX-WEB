@@ -21,15 +21,19 @@ const { data, error, pending } = await useAsyncData('blog:list', () => fetchPubl
 
 const blogs = computed<Blog[]>(() => data.value ?? [])
 
-/** 会员令牌：互动要登录，未登录时不发请求只提示 */
-const { token } = useAccount()
+/**
+ * 会员令牌：互动要登录，未登录时不发请求只提示。
+ *
+ * 顺带取 `logged` / `sessionReady` —— 工具条上那两个入口
+ * （我的博客 / 写一篇）要按登录态决定显不显示。
+ */
+const { token, logged, sessionReady } = useAccount()
 
 /**
- * 互动失败的原因。
+ * 互动失败的原因（未登录、被拒、网络…）。
  *
- * ⚠️ **目前只赋值、页面上还没显示出来**（模板里没有对应的提示位）——
- *    已记为待办。现在失败时用户看到的是"数字弹回去"（回滚生效 ✓），
- *    但看不到"为什么"。补提示位时把 `reactError` 渲染到列表上方即可。
+ * 显示在工具条下方 —— 见模板里的 `.react-err`。
+ * 失败时数字会回滚（乐观更新那套），但**光回滚不说话**用户只会以为"点了没反应"。
  */
 const reactError = ref('')
 
@@ -123,10 +127,28 @@ const totalComments = computed(() => blogs.value.reduce((s, b) => s + b.stats.co
 
         <div class="tools">
           <span class="count">{{ list.length }} 篇 · {{ totalComments }} 条评论</span>
-          <a class="mini" href="/blog/mine" @click="goWithVeil($event, '/blog/mine')">我的博客</a>
-          <a class="mini mini--key" href="/blog/new" @click="goWithVeil($event, '/blog/new')">写一篇</a>
+
+          <!--
+            这两个入口通向"要登录"的页面（看那两页顶部的 middleware 声明）。
+            未登录时**直接不显示** —— 让人看见一扇进不去的门，比门根本不在更糟。
+          -->
+          <template v-if="sessionReady && logged">
+            <a class="mini" href="/blog/mine" @click="goWithVeil($event, '/blog/mine')">我的博客</a>
+            <a class="mini mini--key" href="/blog/new" @click="goWithVeil($event, '/blog/new')">
+              写一篇
+            </a>
+          </template>
         </div>
       </div>
+
+      <!--
+        互动失败的原因显示在这儿。
+        ⚠️ 以前 `reactError` 只赋值、**页面上没有位置** —— 用户点赞失败时
+        只看到数字弹回去，不知道为什么不成功。CommentThread 那边早就补了，
+        列表页这两处一直漏着。
+        `role="status"` + aria-live：读屏也能听到，不然这条提示只对看得见的人有用。
+      -->
+      <p v-if="reactError" class="react-err" role="status">{{ reactError }}</p>
 
       <ul class="cards">
         <li v-for="b in list" :key="b.id" class="card">
@@ -278,6 +300,17 @@ const totalComments = computed(() => blogs.value.reduce((s, b) => s + b.stats.co
   border-color: rgba(110, 231, 255, 0.45);
   color: var(--cyan);
   background: rgba(110, 231, 255, 0.08);
+}
+
+/* 互动失败提示：贴在工具条下方一行，红调但不刺眼 */
+.react-err {
+  margin-top: 12px;
+  padding: 9px 14px;
+  border: 1px solid rgba(255, 155, 155, 0.3);
+  border-radius: 10px;
+  background: rgba(255, 155, 155, 0.07);
+  font-size: 12.5px;
+  color: #ffb4b4;
 }
 
 /* ---------------------------- 卡片网格 ---------------------------- */

@@ -37,6 +37,23 @@ const others = computed(() =>
 useHead(() => ({
   title: product.value ? `${product.value.name} v${product.value.version} · 产品` : '产品 · 南门拈星',
 }))
+
+/**
+ * 功能清单。
+ *
+ * ⚠️ 现在是**前端写死的通用清单** —— 后端产品的字段里还没有"功能"这一项。
+ *    等接口加上之后应该按产品返回，这里改成从 `product` 上读即可。
+ *
+ * 其中「回测报告」是**可点的**（`to` 字段），它有独立页 `/reports`。
+ * 用户要求把它作为**功能显示项**放进产品详情 —— 不再是一个单独的分类入口。
+ */
+const FEATURES = [
+  { icon: '◈', name: '信号生成', desc: '点阵确认后才下单，一帧内完成' },
+  { icon: '⬢', name: '三道风控闸', desc: '单笔上限 / 日内回撤 / 连续亏损' },
+  { icon: '⇄', name: '多机同步', desc: '断线自动补偿，状态自动对账' },
+  { icon: '⚙', name: '参数优化', desc: '批量跑参数组合，按夏普排序' },
+  { icon: '▤', name: '回测报告', desc: '固定区间与参数，每一份都能复现', to: '/reports' },
+]
 </script>
 
 <template>
@@ -53,6 +70,31 @@ useHead(() => ({
           <span v-for="t in product.tags" :key="t" class="tag">{{ t }}</span>
           <span class="meta__date">更新于 {{ product.updatedAt }}</span>
         </div>
+
+        <!-- 功能清单：这是"这个产品能干什么"，属于产品本身的一部分 -->
+        <h2 class="sec">功能</h2>
+
+        <ul class="feats">
+          <li v-for="f in FEATURES" :key="f.name" class="feat" :class="{ 'is-link': !!f.to }">
+            <!-- 有独立页面的做成真链接（回测报告），其余只是展示 -->
+            <a v-if="f.to" class="feat__hit" :href="f.to" @click="goWithVeil($event, f.to)">
+              <span class="feat__i" aria-hidden="true">{{ f.icon }}</span>
+              <span class="feat__body">
+                <span class="feat__t">{{ f.name }}</span>
+                <span class="feat__d">{{ f.desc }}</span>
+              </span>
+              <span class="feat__go" aria-hidden="true">›</span>
+            </a>
+
+            <template v-else>
+              <span class="feat__i" aria-hidden="true">{{ f.icon }}</span>
+              <span class="feat__body">
+                <span class="feat__t">{{ f.name }}</span>
+                <span class="feat__d">{{ f.desc }}</span>
+              </span>
+            </template>
+          </li>
+        </ul>
 
         <div id="intro" class="prose" v-html="html" />
 
@@ -96,6 +138,105 @@ useHead(() => ({
   gap: 8px;
   padding-bottom: clamp(18px, 2vw, 26px);
   border-bottom: 1px solid var(--line);
+}
+
+/* ---------------------------- 功能清单 ---------------------------- */
+.sec {
+  margin-top: clamp(26px, 3vw, 38px);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.feats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.feat {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.032), rgba(255, 255, 255, 0.008));
+  transition: border-color 0.35s var(--ease), background 0.35s var(--ease);
+}
+
+/* 有独立页面的那项给点区别：可点、悬停亮起 */
+.feat.is-link {
+  border-color: rgba(110, 231, 255, 0.28);
+  background: linear-gradient(180deg, rgba(110, 231, 255, 0.07), rgba(110, 231, 255, 0.015));
+}
+
+.feat.is-link:hover {
+  border-color: rgba(110, 231, 255, 0.55);
+}
+
+.feat__hit,
+.feat {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 13px 15px;
+}
+
+.feat__hit {
+  /* 撑满 li：li 负责 padding 和边框，链接只当"可点层" */
+  flex: 1;
+  padding: 0;
+}
+
+.feat__i {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.055);
+  font-size: 14px;
+  color: var(--text-dim);
+}
+
+.feat.is-link .feat__i {
+  background: rgba(110, 231, 255, 0.14);
+  color: var(--cyan);
+}
+
+.feat__body {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.feat__t {
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.feat__d {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.feat__go {
+  flex: none;
+  font-size: 17px;
+  line-height: 1;
+  color: var(--cyan);
+  transition: transform 0.3s var(--ease);
+}
+
+.feat.is-link:hover .feat__go {
+  transform: translateX(4px);
 }
 
 .status {

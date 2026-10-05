@@ -53,6 +53,16 @@ type Kind = 'like' | 'dislike' | 'favorite'
 const emit = defineEmits<{
   (e: 'react', node: Comment, kind: Kind): void
   (e: 'reply', node: Comment): void
+  /**
+   * 评论总数变了（发表 / 删除后）。
+   *
+   * 为什么要有这个：父页面上印着"多少条评论"，而那个数字来自**列表接口的快照** ——
+   * 用户在详情页发完一条，那块数字还是旧的，得刷新页面才变。
+   * 由评论树把最新的总数抛上去，父页面就能就地更新。
+   *
+   * 只在**顶层**抛（子层实例是递归出来的，抛上去会按层数重复计数）。
+   */
+  (e: 'count', n: number): void
 }>()
 
 // ---------------------------------------------------------------------------
@@ -211,6 +221,22 @@ function compare(a: Comment, b: Comment) {
 }
 
 const total = computed(() => countAll(items.value))
+
+/*
+ * 总数一变就往上报（**只在顶层** —— 子层是递归出来的，抛上去会按层数重复计数）。
+ *
+ * ⚠️ 这里**不能用 `watch(..., { immediate: true })`**。
+ *    immediate 的那次上报发生在**数据到达之前**，抛出去的是 `0`；
+ *    而 SSR 阶段渲染父页面时评论树还没取到数据，于是服务端吐出的 HTML 里
+ *    就是"0 条评论"，客户端 hydration 又把这个 0 认作初始值 ——
+ *    结果明明有 6 条评论，页面上一直显示 0。
+ *
+ *    改成 `watchEffect`：它会在**数据真的到了之后**才算出非零的值再上报，
+ *    同时保留了"数据一变就重报"的能力。
+ */
+watchEffect(() => {
+  if (!props.isChild) emit('count', total.value)
+})
 
 const visible = computed(() =>
   filterTree([...items.value].sort(compare), keyword.value.trim().toLowerCase()),

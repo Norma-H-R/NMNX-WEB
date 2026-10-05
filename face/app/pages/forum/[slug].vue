@@ -43,6 +43,15 @@ const siblings = computed(() => {
 const liked = ref(false)
 const favorited = ref(false)
 
+/**
+ * 回复数 —— 与评论树读**同一个接口**，两边永远对得上。
+ * （以前用 `post.commentCount` 那个快照，发完回复不会变；详情接口也不带这个字段。）
+ */
+const { total: commentCount } = useCommentCount(
+  'forum_post',
+  computed(() => post.value?.id),
+)
+
 const dateText = (iso: string) => iso.slice(0, 10)
 
 useHead(() => ({
@@ -52,7 +61,15 @@ useHead(() => ({
 
 <template>
   <section class="section">
-    <BackFab fallback="/forum" label="返回论坛" />
+    <!--
+      回**这个版块**的帖子列表，比回论坛首页更贴"上一层" ——
+      用户是从某个版里点进来的，退回去当然该看到那个版。
+      帖子取不到时才退回论坛首页。
+    -->
+    <BackFab
+      :fallback="post ? `/forum?board=${boardSlug(post.boardId)}` : '/forum'"
+      :label="post ? boardName(post.boardId) : '返回论坛'"
+    />
 
     <!-- 原标题滚出页头之后，这条会逐字翻上来 -->
     <StickyTitle v-if="post" :text="post.title" />
@@ -84,7 +101,7 @@ useHead(() => ({
             <span class="dot">·</span>
             <span>{{ post.views }} 浏览</span>
             <span class="dot">·</span>
-            <span>{{ post.commentCount }} 回复</span>
+            <span>{{ commentCount }} 回复</span>
           </div>
         </header>
 
@@ -104,8 +121,15 @@ useHead(() => ({
 
         <article class="prose" v-html="html" />
 
-        <!-- 评论区：同一套插件，只换 targetType -->
-        <CommentThread target-type="forum_post" :target-id="post.id" />
+        <!--
+          评论区：同一套插件，只换 targetType。
+          `@count` 接住评论树报上来的总数，发完回复就地更新上面那个数字。
+        -->
+        <CommentThread
+          target-type="forum_post"
+          :target-id="post.id"
+          @count="commentCount = $event"
+        />
 
         <div v-if="siblings.length" class="sib">
           <h2 class="sib__title">同版其它帖子</h2>

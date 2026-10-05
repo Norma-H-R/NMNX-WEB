@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { fetchPosts, dateText, categoryText } from '~/composables/usePosts'
+import { fetchPosts, dateText, primaryCategory, primaryHue } from '~/composables/usePosts'
 import { goWithVeil } from '~/composables/usePageLink'
 
 /**
@@ -53,13 +53,21 @@ const posts = computed(() => data.value?.items ?? [])
               <div class="row__top">
                 <h2 class="row__title">{{ p.title }}</h2>
                 <span v-if="p.is_pinned" class="pin">置顶</span>
-                <span class="cat">{{ categoryText(p.category) }}</span>
+                <!--
+                  分类名直接用后端给的 `name`；`hue` 是分类自己的主题色相，
+                  按它上一圈描边 —— 官网上"同一类"的文章能一眼认出来。
+                -->
+                <span
+                  v-if="primaryCategory(p.categories)"
+                  class="cat"
+                  :style="{ borderColor: `hsl(${primaryHue(p.categories)} 80% 62% / 0.45)`, color: `hsl(${primaryHue(p.categories)} 80% 72%)` }"
+                >{{ primaryCategory(p.categories) }}</span>
               </div>
 
               <p class="row__excerpt">{{ p.excerpt }}</p>
 
               <div class="row__meta">
-                <span v-for="t in p.tags" :key="t" class="tag">{{ t }}</span>
+                <span v-for="t in p.tags" :key="t.id" class="tag">{{ t.name }}</span>
                 <span class="dim">{{ dateText(p.published_at) }}</span>
                 <span class="dim">{{ p.view_count }} 次阅读</span>
               </div>

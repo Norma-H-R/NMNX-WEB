@@ -1,34 +1,57 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useNotices } from '~/composables/useNotices'
+import { useAccount } from '~/composables/useAccount'
 
 /**
- * 系统公告的默认弹窗。
+ * **用户公告**的弹窗（`audience = 'member'`）。
  *
- * 挂在 app.vue（全站外壳）上，所以任何一页进来只要还有未读公告就会弹。
+ * 挂在 app.vue（全站外壳）上 —— 任何一页进来，只要还有未读的用户公告就会弹。
  * 关掉任意一条就记为已读，下一条未读会接着弹；全部读完就不再出现。
  *
+ * 三条规矩（都是用户明确要求的）：
+ *   1. **只在登录后弹** —— 用户公告是发给账户的，没登录的人没有"我的公告"。
+ *   2. **不自动关闭** —— 有数据就弹，用户不点关闭它就一直在。
+ *      绝不能加"几秒后自动消失"或"今天弹过了就不弹"这类聪明逻辑。
+ *   3. **全站公告不走这里** —— 它走页面顶部的滚动横幅（`SiteNoticeBar`）。
+ *
  * 两个与 SSR 有关的注意点：
- *   1. 已读状态存在 localStorage，服务端读不到。所以进站先 `ready = false`，
- *      等 onMounted 读完再决定弹不弹 —— 否则服务端按"未读"渲染、客户端按"已读"
- *      渲染，会直接撞 hydration。
+ *   1. 已读状态、登录态都存在 localStorage，服务端读不到。所以进站先
+ *      `ready = false`，等 onMounted 读完再决定弹不弹 —— 否则服务端按"未读"
+ *      渲染、客户端按"已读 / 未登录"渲染，会直接撞 hydration。
  *   2. 弹窗还要等首屏的入场动画先走完（这里给 600ms），一进来就糊一张弹窗
  *      会显得很急。
  */
 
 const { latestUnread, markRead, loadRead } = useNotices()
 
+/*
+ * 登录态。`restoreSession` 会把状态从 localStorage 恢复出来（同步段），
+ * 这里只需要读结果 —— 页头那边已经在调它了，这里不重复调。
+ */
+const { logged, sessionReady, restoreSession } = useAccount()
+
 const ready = ref(false)
 let timer = 0
 
 onMounted(() => {
+  void restoreSession()
   loadRead()
   timer = window.setTimeout(() => (ready.value = true), 600)
 })
 
 onBeforeUnmount(() => clearTimeout(timer))
 
-const visible = computed(() => ready.value && !!latestUnread.value)
+/*
+ * 三个条件一起成立才弹：
+ *   ready         —— 读完 localStorage，且过了入场延迟（SSR 安全）
+ *   sessionReady  —— 登录态已确定（避免"还没恢复完就判定未登录"）
+ *   logged        —— **登录用户才弹**
+ * 再加上确实有一条未读的用户公告。
+ */
+const visible = computed(
+  () => ready.value && sessionReady.value && logged.value && !!latestUnread.value,
+)
 
 // 关掉 = 已读。多条未读时会自然顺延到下一条继续弹。
 function dismiss() {
