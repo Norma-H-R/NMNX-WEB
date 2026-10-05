@@ -11,6 +11,8 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    AnnouncementManager: typeof import('./components/admin/AnnouncementManager.vue')['default']
+    ArticleEditor: typeof import('./components/editor/ArticleEditor.vue')['default']
     ClockBackdrop: typeof import('./components/login/ClockBackdrop.vue')['default']
     ModulePlaceholder: typeof import('./components/admin/ModulePlaceholder.vue')['default']
     NAvatar: typeof import('naive-ui')['NAvatar']
@@ -37,6 +39,7 @@ declare module 'vue' {
     PermissionManager: typeof import('./components/admin/PermissionManager.vue')['default']
     PermissionPicker: typeof import('./components/admin/PermissionPicker.vue')['default']
     PostManager: typeof import('./components/admin/PostManager.vue')['default']
+    RichTextEditor: typeof import('./components/editor/RichTextEditor.vue')['default']
     RolePermissionPanel: typeof import('./components/admin/RolePermissionPanel.vue')['default']
     RoleTag: typeof import('./components/admin/RoleTag.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']

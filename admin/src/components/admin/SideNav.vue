@@ -53,6 +53,25 @@ const selected = ref(props.activeKey)
 /** 展开了哪些分组（存 key） */
 const expanded = ref<string[]>([])
 
+/**
+ * 把"当前选中项所在的分组"自动展开。
+ *
+ * 为什么必须有：分组默认是收起的。刷新页面 / 直接输 URL 进来时，
+ * `selected` 是那个子项（比如「分类标签」），但它的父行还收着 ——
+ * 结果是**侧栏一个高亮都看不到**，用户会以为"我根本没在这个页面"。
+ * 折叠态不用管（折叠时子项本来就平铺成图标，一直可见）。
+ */
+function expandForActive(key: string): void {
+  if (!key) return
+
+  const owner = props.menus.find((menu) => menu.children?.some((child) => child.key === key))
+  if (owner && !expanded.value.includes(owner.key)) {
+    expanded.value = [...expanded.value, owner.key]
+  }
+}
+
+expandForActive(props.activeKey)
+
 /** 有子项的分组 key */
 const groupKeys = computed(() =>
   props.menus.filter((menu) => menu.children?.length).map((menu) => menu.key),
@@ -106,6 +125,11 @@ watch(
       // 这正是刚才点的那一项，路由落地了而已，什么都不用做
       pendingKey = null
       return
+    }
+
+    if (next) {
+      // 通过顶部页签切进分组里的某一页时，父行也得跟着展开（否则高亮又看不见了）
+      expandForActive(next)
     }
 
     if (next && next !== selected.value) {

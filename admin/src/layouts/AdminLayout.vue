@@ -77,6 +77,29 @@ function selectModule(key: string) {
   router.push({ name: key })
 }
 
+/**
+ * 点页签：**按它记下来的完整路径跳**，而不是按 name。
+ *
+ * 为什么不能和侧栏共用 `selectModule`（按 name 跳）：
+ *   编辑页这种路由带参数（`/admin/articles/5/edit`），而页签的 key 是
+ *   路由 name（`admin-article-edit`）—— 只按 name 跳会丢掉 `id`，
+ *   直接报"缺少必需参数"或者落到错误的一篇上。
+ *   列表页的筛选 query 同理（切回来时筛选条件不该丢）。
+ *
+ * 侧栏那边必须继续按 name 跳：菜单项对应的是"模块入口"，
+ * 它没有（也不该有）具体参数。
+ */
+function selectTab(key: string) {
+  const item = tabs.items.find((tab) => tab.key === key)
+
+  if (item?.path) {
+    void router.push(item.path)
+    return
+  }
+
+  selectModule(key)
+}
+
 function closeTab(key: string) {
   const next = tabs.close(key)
   if (next) router.push({ name: next })
@@ -140,7 +163,7 @@ onMounted(() => {
           <TabBar
             :items="tabs.items"
             :active-key="tabs.activeKey"
-            @select="selectModule"
+            @select="selectTab"
             @close="closeTab"
             @reload="reloadTab"
             @close-others="closeOtherTabs"

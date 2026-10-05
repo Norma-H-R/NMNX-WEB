@@ -73,10 +73,73 @@ export const ADMIN_MENUS: AdminMenu[] = [
     component: () => import('@/views/admin/AuditView.vue'),
   },
   {
+    /*
+     * 自媒体 —— **站外平台**（微信公众号 / 小程序 → 后续 Telegram），把内容多方发布。
+     *
+     * ⚠️ **它和下面的「文件库」不是一回事**（这两个概念被混过，写在这里防复发）：
+     *   · **自媒体**（这个分组）：站**外**平台账号，往外发内容。
+     *   · **文件库**（`admin-files`）：站**内**上传文件的登记册，图床性质。
+     *   刻意把它们**放在相邻两行** —— 摆在一起，一眼就看得出是两个东西。
+     *
+     * ⚠️ 后端目录仍叫 `app/Modules/Media/`（里面同时住着这两块的东西）。
+     *   改目录要动几十处 `use` 与路由，收益远小于风险，所以不改；
+     *   名字上的区分靠这条注释与 `15-media.md` 的术语澄清。
+     *
+     * 做成**分组**而不是单个页面：账号管理是"看有哪些号"，新增账号是"配参数 + 配菜单"，
+     * 两件事各自独立。分组机制见下方「系统设置」那一段。
+     */
     key: 'admin-media',
     path: 'media',
     title: '自媒体',
     icon: 'media',
+    children: [
+      {
+        /*
+         * 账号管理（列表）。
+         *
+         * `key` 仍是 `admin-media` —— 它原来就是这个入口的路由 name，
+         * 继承了它是为了让**已经开着的页签不作废**（改了 key，页签会指不到东西）。
+         */
+        key: 'admin-media',
+        path: 'media',
+        title: '账号管理',
+        icon: 'media',
+        component: () => import('@/views/admin/SelfMediaView.vue'),
+      },
+      {
+        /*
+         * 新增 / 编辑账号。
+         *
+         * 刻意也进侧栏（而不是只从列表页点进去）：这一页要填 **AppID / AppSecret /
+         * Token / EncodingAESKey** 一大堆参数，还要配自定义菜单 —— 是个"坐下来干一阵"的活，
+         * 不是随手一点的动作。给它一个固定入口，配到一半切走了也能回来。
+         */
+        key: 'admin-media-new',
+        path: 'media/new',
+        title: '新增账号',
+        icon: 'plus',
+        component: () => import('@/views/admin/media/AccountEditView.vue'),
+      },
+    ],
+  },
+
+  /*
+   * 文件库 —— 全站上传文件的登记册（**所有人，含官方**）。
+   *
+   * ⚠️ **它和上面那组「自媒体」不是一回事**（这是本项目最容易混的一对概念）：
+   *   · **自媒体**（`admin-media` 分组）：站**外**平台账号（公众号 / 小程序），往外发内容。
+   *   · **文件库**（本项）：站**内**上传文件的登记册，图床性质，先本地后对象存储。
+   *   刻意把它们**放在相邻两行** —— 摆在一起，一眼就看得出这是两个东西。
+   *
+   * ⚠️ 后端目录仍叫 `app/Modules/Media/`（里面同时住着这两块的东西）。
+   *   改目录要动几十处 `use` 与路由，收益远小于风险，所以不改；
+   *   名字上的区分靠这一行注释与 `15-media.md` 的术语澄清。
+   */
+  {
+    key: 'admin-files',
+    path: 'files',
+    title: '文件库',
+    icon: 'files',
     component: () => import('@/views/admin/MediaView.vue'),
   },
   {
