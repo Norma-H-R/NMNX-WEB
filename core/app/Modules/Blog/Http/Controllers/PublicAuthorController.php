@@ -13,16 +13,24 @@ declare(strict_types=1);
  * （`fetchAuthor` / `fetchAuthorBlogs`），但后端一直没实现 —— 前端只能拿本地假数据顶着。
  * 所以 `/u/{id}` 整页、以及博客详情页的作者卡，看到的都是**编出来的人**。
  *
- * ⚠️ **诚实边界**（重要，别以为这里返回的是完整资料）：
- *   前端类型 `AuthorProfile` 里有三个"主页装修"字段 —— `hue` / `banner` / `decorated`，
- *   而 `users` 表里**根本没有这三列**（`User` 的 fillable 只有 name/email/phone/status/tier/points/role_id）。
- *   所以：
- *     · `banner` 返回 **null**、`decorated` 返回 **false**（前端本来就按"占位块"渲染 null ✓）；
- *     · `hue` **按 id 派生**（`(id * 47) % 360`）—— 不是存出来的，但同一个作者永远同一个色，
- *       这样作者卡的主题色不会因为"没装修"而消失。真做装修功能时要加列，并把这里改掉。
- *   **不编造其它字段** —— 库里没有的一律为空，让前端自己决定怎么显示空值。
+ * ## 装修四件套已接真列（2026-10-05 改动）
  *
- * @version 0.1.0
+ *   前端类型 `AuthorProfile` 里的 `hue` / `banner` / `avatar` / `decorated`
+ *   **此前是硬编码的降级值**（`banner` 恒 null、`decorated` 恒 false、`hue` 按 id 派生）——
+ *   那时 `users` 表确实没有这几列，属于有意的占位。
+ *
+ *   现在列已经落地（迁移 `2026_10_05_140000_add_profile_decor_and_create_notifications`），
+ *   写侧是 `MemberProfileController`（`PATCH /api/v1/member/profile/decor`），
+ *   所以这里改成**读真实值**。
+ *
+ *   ⚠️ 不改的话会出现最迷惑的一种断链：**用户自己看得到装修、别人看不到** ——
+ *      因为写进库了、读却读的假值，而前端当时还留着 localStorage 缓存兜底。
+ *
+ * ⚠️ **仍然不编造**：只有 `hue` 在**没设过**时才按 id 派生（让"没装修的人"页页同色，
+ *    而不是所有人一个色）；`banner` / `avatar` 没设就是 **null**，前端按占位块渲染。
+ *    其它字段（邮箱/手机/状态）一律不出 —— 这是匿名可调的公开接口。
+ *
+ * @version 0.2.0
  * @since   2026-10-04
  * @see     docs/coordination.md（这次统筹盘点里列的第 2 项缺口）
  */
@@ -43,7 +51,7 @@ final class PublicAuthorController
      *
      * 用法：
      *   GET /api/v1/public/authors/3
-     *   200 → data: { id, public_id, name, bio, hue, banner, decorated, stats:{posts,like,favorite,view} }
+     *   200 → data: { id, public_id, name, bio, hue, banner, avatar, decorated, stats:{posts,like,favorite,view} }
      *
      * 边界/注意：
      *   1. **只出"有已发布博客的人"吗？不 —— 任何存在的用户都能查到。**
@@ -57,9 +65,9 @@ final class PublicAuthorController
      *
      * @throws \App\Modules\Support\Exceptions\ApiException  找不到（404）
      *
-     * @version 0.1.0
+     * @version 0.2.0
      * @since   2026-10-04
-     * @todo    主页装修（hue/banner/decorated 三列）落地后，把派生色改成读列
+     * @todo    无（装修四列已落地并读真值）
      */
     public function show(int $id): JsonResponse
     {
@@ -129,18 +137,36 @@ final class PublicAuthorController
 
         $ids = (clone $published)->pluck('id');
 
+        /*
+         * 装修四件套：**读 `users` 表上的真实列**（迁移 2026_10_05_140000 加的）。
+         *
+         * ⚠️ 这里此前返回的是**硬编码的降级值**（`hue` 按 id 派生、`banner` 恒 null、
+         *    `decorated` 恒 false）—— 那时列还不存在，属于有意的占位。
+         *    现在列已经落地、`/member/profile/decor` 也能写了，**再返回假值就成了断链**：
+         *    用户在装修面板换的头图存进了库，别人打开他的主页却看不到
+         *    （而自己看得到 —— 因为前端还读着 localStorage，两边不一致最迷惑）。
+         *
+         * 三个字段的口径：
+         *   · `hue`      —— 设过就用它；**没设过（null）才按 id 派生**。
+         *                   派生而非给常量，是为了"没装修的人页页同色"，看着不糊。
+         *   · `banner`   —— 没上传就是 null，前端渲染占位块（它本来就按 null 处理）。
+         *   · `decorated`—— **任意一项装修过**即为 true，让前端能切默认样式。
+         */
+        $hue = $user->getAttribute('hue');
+        $banner = $user->getAttribute('banner_url');
+        $avatar = $user->getAttribute('avatar_url');
+        $bio = (string) ($user->getAttribute('bio') ?? '');
+
         return [
             'id' => $user->getKey(),
             'public_id' => $user->public_id,
             'name' => $user->name,
-            'bio' => (string) ($user->getAttribute('bio') ?? ''),
-            /*
-             * 装修三件套：库里没有列，给的是一致但**非持久**的降级值。
-             * 见类注释 —— 这里刻意不假装"有装修"，只保证颜色稳定、占位块正常。
-             */
-            'hue' => ($user->getKey() * 47) % 360,
-            'banner' => null,
-            'decorated' => false,
+            'bio' => $bio,
+            'hue' => $hue === null ? ($user->getKey() * 47) % 360 : (int) $hue,
+            'banner' => $banner,
+            // 头像要给出去 —— 前端 `AuthorProfile.avatar` 就是从这里来的
+            'avatar' => $avatar,
+            'decorated' => ($banner !== null) || ($avatar !== null) || ($bio !== '') || ($hue !== null),
             'stats' => [
                 'posts' => $ids->count(),
                 // 用 SUM 而不是遍历：作者可能有几百篇，遍历会把内存拉满

@@ -25,14 +25,21 @@ import { apiRequest } from '~/composables/useApi'
  */
 
 export interface Decor {
-  /** 顶图（个人空间顶部那张大图） */
-  banner?: string
-  /** 小图（头像） */
-  avatar?: string
-  /** 一句话简介 */
+  /**
+   * 顶图（个人空间顶部那张大图）。
+   *
+   * ⚠️ 允许 `null`，且与"不传这个键"含义**不同**（见 `saveDecor` 边界第 2 条）：
+   *   · 键不存在 → 保持原值（分块保存，换头像不该顺手清简介）
+   *   · 传 `null`  → **清掉**那一项（"恢复默认"就靠这个）
+   *   所以类型上必须是 `string | null`，不能只写 `string?`。
+   */
+  banner?: string | null
+  /** 小图（头像）。`null` 表示清掉，见 `banner` 的说明 */
+  avatar?: string | null
+  /** 一句话简介。传空串同样表示清掉 */
   bio?: string
-  /** 主题色相 —— 换一个数，整页的点缀色跟着变 */
-  hue?: number
+  /** 主题色相 0~359 —— 换一个数，整页的点缀色跟着变。`null` 表示回到按 id 派生 */
+  hue?: number | null
 }
 
 const KEY = 'nmnx.profile.decor'

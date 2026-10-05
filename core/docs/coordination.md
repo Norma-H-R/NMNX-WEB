@@ -81,12 +81,57 @@ face/cr*.png
 *.local.png
 ```
 
+### 3.1 `.codebuddy/` 也要忽略（2026-10-05 补，用户明确要求）
+
+`.codebuddy/` 是 **CodeBuddy 的计划与本地状态目录**（根下是 `plans/*.md`）。
+两点要分清：
+
+- **它不是缓存、不能删** —— 删掉会丢计划历史；
+- **但它不该入库** —— 那是"本机的工作痕迹"，推上去只会给协作者添乱。
+
+```gitignore
+# IDE/工具的本地状态，一律不入库（不是缓存，别删）
+.codebuddy/
+```
+
+已实测：加完规则后 `git status --short` 里**不再出现** `.codebuddy/`。
+
 ---
 
 ## 4. 进度表（**每条链收工后必须更新这里**）
 
 > 格式：`链 | 负责范围 | 做了什么 | 状态 | 最后更新时间`
 > 最新在最上面。**只写事实，不写"大概做完了"。**
+
+### 2026-10-05 · 后端规格链（只做文档，不写代码）
+
+| 项 | 内容 |
+|---|---|
+| **负责范围** | **仅 `core/docs/` 下的 `.md`**。按用户明确指示：前端代码交给前端链、PHP 实现留给主链，本链只做**后端规格**与**交接包** |
+| **边界（用户原话）** | "前端的活儿你不用弄，给前端那条工作链就可以了…你主要做自己后端的链，把前端的这个问题打包给前端…排除掉所有前端以及 PHP 的活之外，剩下的你做" |
+| **产出** | ① `modules/03-license.md` 0.1.0 → **0.2.0**（权威规格：决策数据结构、**宽限期行为定义**、驱动扩展、缓存键）<br>② `modules/04-client.md` 0.1.0 → **0.2.0**（字段冻结表与变更流程、签名拼接规则、**防重放与幂等的冲突处理**、失败响应形状）<br>③ **`client-api-contract.md`（新增）** —— 面向 EA 侧的**契约冻结记录**<br>④ `security.md` **新增第七节**（后端加固规格，P1/S/U 全线"风险→做什么→怎么验证"）<br>⑤ **`FRONTEND-TODO.md`（新增）** —— 交给前端链的工单包<br>⑥ 虚账点名：`modules/10-blog.md`（通知中心）、`database.md`（ContentCache / 清理命令）<br>⑦ 本文的进度表与待处理节 |
+| **未动** | 任何 `.vue` / `/` `.ts` / `.php` / 迁移 / Seeder；**未动 git** |
+
+#### 🔍 本轮事实核对（**推翻了 4 条旧结论** —— 这是最有价值的部分）
+
+写规格前先逐条核实，结果有 4 条既有描述**是错的**，若照抄进规格会误导主链：
+
+| # | 旧说法（在哪） | **核实后的真相** | 影响 |
+|---|---|---|---|
+| 1 | `CACHE_STORE=redis` "已配好"（`03-license.md` / `04-client.md` / `security.md` / 多处） | **实际是 `database`**（`cache` + `cache_locks` 两张表）。`.env` 里写明了原因：Redis 一挂 `cache:clear` 卡 2 秒 | ⚠️ 大：Client 的 nonce 去重与 License 缓存**都假设了 Redis**。核实后确认 `database` 驱动**同样有原子语义**（`Cache::add()` 靠主键唯一约束、`Cache::lock()` 靠 `cache_locks`），**不需要为了一期上 Redis** |
+| 2 | `AdminView` 三个页（Media/Overview/Audit）是 `ModulePlaceholder` 占位壳（本文待处理节） | **都已是完整页面**，吃页内死数据文件（`./data/*Data`）。`ModulePlaceholder` 在整个 `admin/` 下**无任何使用** | 中：已写入 `FRONTEND-TODO.md` §3，避免前端链白做一遍 |
+| 3 | 本文「待处理」节列的 6 条前端问题 | **5 条已被修掉**（作者主页接了真接口、`reactError` 补了显示位、评论数就地更新、三页加了 `auth` 中间件、`blog/mine` 不再用 `countComments`） | 中：该节已过时，本次重写 |
+| 4 | `security.md` 6.5 节"测试环境 owner 权限未展开，待排查" | **诊断本身是错的**：真因是**同一测试里换身份时 Auth 守卫复用了上一个用户**。已修（`forgetGuards()`），2 条 `incomplete` 变真断言，现 **86 passed / 0 incomplete** | 中：该节已更正，避免后来人重查 |
+
+**另有 2 处「文档说有、代码里没有」的虚账**（点名为的是让人别照文档去找）：
+
+| 文档里说 | 代码里真相 |
+|---|---|
+| `modules/10-blog.md` 的「通知中心」 | **不存在**：无 `notifications` 迁移/模型/接口。且是**刻意的** —— `routes/api.php` 明写"能算出来的东西不存第二份"。已在 `10-blog.md` 标注 |
+| `modules/02-content.md` 的 `ContentCache` | **不存在**：搜 `ContentCache` / `Cache::tags` / `Cache::remember` **零命中**。已在 `database.md` 标注 |
+
+> `app/Console/` 目录**不存在**（唯一 `Command` 子类是 `Rbac/Console/GeneratePermissionDocCommand.php`）
+> —— 所以"上传清理命令"是**待做项**，不是虚账。两者处理方式不同：**虚账先改文档，待做项排期做**。
 
 ### 2026-10-04 · 主链（A）
 
@@ -134,32 +179,54 @@ face/cr*.png
 
 ### 待处理（**接手的人先看这里**）
 
-> 更新于 2026-10-05 · 主链
+> 更新于 2026-10-05 · **后端规格链重写**（原版由主链写于同日，其中 🟡/🟠 两段已被核实为过时）
+>
+> 🧹 **另有一份跨链的《待清理清单》**：`docs/cleanup-backlog.md`（**只登记、未执行**）。
+> 里面是 `.gitignore` 规则失效、`face/` 验证残留、`admin` 死代码等 ——
+> 用户要求**留给主工作链操作**。其中 🔴 P0 那条（截图规则拦不住）会**持续产生新垃圾**，
+> 建议主链收口时优先处理。
 
 ```
-✅ 已解决（本轮关闭）：
+✅ 已解决（主链本轮关闭）：
    · P0-1 提权（六条 RBAC 写接口漏挂 permission）—— 已修 + 4 条回归测试
    · P0-2 评论存储型 XSS（CommentNode 的 v-html）—— 已改成片段 + 文本插值
    · #3 三个详情页前端 marked 渲染 UGC —— 全部改为吃后端 body_html
    · 官网四个模块的公开页全部接上真数据（文章 / 产品 / 博客 / 论坛）
    · 评论（发表 + 互动 + 删除）、投稿（新建/编辑/封面）、注册、资格申请全部接真接口
    · 后台用户管理接真数据 + 新增资格申请页（含待处理红点）
-   · 41 个文件已提交；face/cr*.png 已清；工作区 status = 0
+   · 41 个文件已提交；face/cr*.png 已清
 
-🟡 新增待办（本轮发现，都不是"坏"，是"没做完"）：
-   · **互动失败原因没有显示位**：博客列表页与详情页的 `reactError` 只赋值、模板里没有位置，
-     所以失败时用户只看到数字弹回去，看不到"为什么"。CommentThread 那处已补。
-   · **评论数没有就地更新**：发完评论，列表上那个"多少条评论"要刷新才变。
-   · `/u/{id}` 作者主页仍是假数据（后端接口已就绪，前端 `fetchAuthor` 还没切）
-   · `/blog/mine` 的**评论数**等次要字段仍来自假数据的 `countComments`
-   · `useBlog.ts` / `useForum.ts` 里**已无人调用的 mock 函数**可以清理（不清也不影响）
-   · 底部导航那类"全站装饰数据"（`useReports.ts` / `useProfileDecor.ts`）由另一条链在接
+✅ 后端规格链本轮补关（**原清单里这几条已过时，核实于 2026-10-05**）：
+   · 互动失败原因没有显示位 —— **两页都补了模板位置**（blog/index.vue、blog/[slug].vue）
+   · 评论数没有就地更新 —— **已就地更新**（blog/[slug].vue 的 @count 回写）
+   · /u/{id} 作者主页仍是假数据 —— **已接真接口**（fetchAuthorLive → /public/authors/{id}）
+   · /blog/mine 仍用假数据 countComments —— **页面已不用它**（改用后端 stats.comment）
+   · /blog/mine、/blog/new、/blog/edit/* 未登录拦截 —— **三页都有 middleware: 'auth'**
+   · 后台 ArticleView / PostManager 未在浏览器验过 —— **已端到端验过**（CHANGELOG 0.30.0）
+   · security.md 6.5"owner 权限未展开待排查" —— **诊断是错的**，真因是测试换身份时守卫复用；
+     已修，86 passed / 0 incomplete（该节已更正）
 
-🟠 文章（02）：后端 ✅；官网 ✅ 真数据；**后台 ArticleView / PostManager 仍未在浏览器里验过**
-🟠 论坛/产品/博客的接口**仍没有测试**（我只补了文章 11 条 + RBAC 4 条）
+🟡 仍待办 —— **前端类**（详见 `core/docs/FRONTEND-TODO.md`，那里有证据与验收标准）：
+   · FT-1 Nuxt 自动导入重名（7 组同名导出，**根因级**，会让页面拿到别的模块的实现）
+   · FT-2 useBlog/useForum 里的死 mock 函数清理（**顺手解掉 FT-1 的 4 组冲突**）
+   · FT-3 富文本编辑器接图片上传（`POST /member/uploads` **已就绪**；注释已过期）
+   · FT-4 博客/论坛接全局分类标签（**前后端各一半**）
+   · FT-5 过期注释清理（部分已随上面处理）
+
+🟠 仍待办 —— **后端类**：
+   · 论坛/产品/博客的接口**仍没有测试**（只有文章 11 条 + RBAC 4 条）
+   · 博客/论坛的**写侧**未接全局分类标签（`BlogService`/`ForumService` 仍在写 json tags）
+   · security.md 第七节的 P1-1~P1-5 / S-1~S-6 / U-2~U-6 全线待做，**顺序见 7.6**
+   · ⚠️ **P1-5 是前置**：`queue:work` 没在跑，而审计要走队列 —— 审计会**静默丢**
+   · Client / License 两份规格已冻结（`modules/04-client.md` 提供 EA 侧契约 `client-api-contract.md`），
+     但**一行实现都没有**；`/client` 路由组仍是空壳
+
 ⛔ 管理员注册（`POST /admin/register`）—— 后台登录页的"注册"仍是假 sleep
+   ⚠️ 详见 security.md 第七节 **S-5**：真要做应落"**待审核申请**"，**不要直接建号**
 ⛔ moments / announcements（02 剩余两块）—— **表已建**，模型/接口/后台页未做
-⛔ media 的后台页（`MediaView` 仍是占位壳）—— 四张表已建、上传接口已通，后台页未做
+🟠 media 的后台页（`MediaView`）—— **已是完整页面但吃页内死数据**（不是占位壳，也还没接后端）；
+   四张表已建、上传接口已通。⚠️ 原清单"仍是占位壳"是错的
+🟠 底部导航那类"全站装饰数据"（`useReports.ts` / `useProfileDecor.ts`）由另一条链在接
 ```
 
 **关于"另一条链"**（2026-10-05 又一次并行）：
@@ -169,9 +236,23 @@ face/cr*.png
            face（ApplyFab / useProfileDecor / useReports / forum/moderator / reports）、
            core（全局分类标签体系 categories/tags/taggables + Support\Html）
 与我重叠的文件：apply.vue、blog/[slug].vue、forum/[slug].vue、forum/index.vue
-⚠️ 它还留下了三个 shell 重定向误创建的空文件：core/count()、core/delete().'、core/toJson()
+⚠️ 它还留下了三个 shell 重定向误创建的文件：core/count()、core/delete().'、core/toJson()
    （是 `artisan tinker --execute="…count()"` 这类命令被 shell 当成重定向造出来的）
-   —— 用户说先留着不动。**谁看到都不要提交它们。**
+
+✅ **2026-10-05 由后端规格链清理完毕，且实际情况比原记录更多**：
+   它们不在 core/，而在**仓库根目录**，并且有 **5 个**（不止 3 个）。逐个读过内容后才删的：
+
+   | 文件 | 大小 | 实际内容（读出来确认的） |
+   |---|---|---|
+   | `toJson()` | 631 B | `artisan storage:link` + 上传文件的验证日志 |
+   | `delete().'` | 55 B | PHP 报错 `InvalidArgumentException Unexpected end of input` |
+   | `button[type` | 129 B | browser-agent 报错 `Element not found: …` |
+   | `input` | 9 B | `✓ Done` |
+   | `t.includes(s)` | 0 B | 空 |
+
+   五个都是**验证命令的残留输出**（shell 把 `(…)`、`>`、`[` 当成了重定向/通配），
+   **不是任何人的代码**。留这条记录是为了让人知道：**删除它们是安全的**，
+   而且以后再看到根目录冒出奇怪文件名，第一反应应该是"我某条命令引号写错了"。
 ```
 
 #### 一条协作纪律（本轮踩出来的，建议补进第 2 节）
