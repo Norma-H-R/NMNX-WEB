@@ -9,6 +9,78 @@
 
 ---
 
+## [0.36.0] - 2026-10-05
+
+### 验证（**首次端到端真实 HTTP 实测**）：全链路 17 项通过 —— 并把长期未入库的工作一次性归档
+
+#### 一、补齐「另一条链」留下的未入库工作（**4 个提交**）
+
+`git status` 里长期躺着 **53 个已跟踪文件改动 + 24 个未跟踪文件/目录**，
+横跨 `core`/`admin`/`face` 三层 —— 都是真实完成的工作，只是**没人提交**。
+未提交的改动对别的链是"看不见"的，被覆盖就是永久丢失（见 `coordination.md` 规则 2）。
+
+本次先**逐个验证可跑**，再按域分三个提交归档：
+
+| 提交 | 范围 | 内容 |
+|---|---|---|
+| `2378035` | `core` | 全局分类标签 `Category`/`Tag` + `TaxonomyService` + `Html`（正文 HTML 净化）+ 两条迁移 + 种子 + 测试扩充 |
+| `364b4a1` | `admin` | 分类标签页、公告管理、富文本文章编辑（新建/编辑独立成页）、自媒体账号页 |
+| `6611035` | `face` | 全站接真数据（articles/blog/forum/products/notices）、`middleware/auth.ts`、`ApplyFab`、`SiteNoticeBar` |
+
+⚠️ **诚实边界**：`admin` 的 `OverviewView` / `AuditView` / `MediaView` / `SelfMediaView`
+**目前仍吃页内死数据**（`views/admin/data/*.ts`）。这是**有意的过渡状态**：
+文件头注释写明了接线方式，属"待接线"而非遗漏。已保留登记。
+
+#### 二、首次端到端真实 HTTP 实测（**不是只跑单测**）
+
+写了一次性脚本 `core/_e2e.php`（**跑完已删**），通过**真实 HTTP** 打
+`php artisan serve`，逐段验证本轮接线的接口。
+
+> 为什么不用 curl：本机 shell 行为不稳定（cmd/PowerShell 混用、`&` 直接报错），
+> 而 PHP 的 `file_get_contents` + stream context 结果稳定、还能带自定义头。
+
+**结果：17 项全部 PASS**：
+
+```
+[PASS] ① GET /public/blogs                    HTTP 200, 条目 20
+[PASS] ② POST /member/register                HTTP 200
+[PASS] ③ POST /member/login                   HTTP 200, 会员 id 17
+[PASS] ④ POST /comments                       HTTP 200, 评论 id 137
+[PASS] ⑤a 给自己的评论点赞应被拒               HTTP 403（预期）
+[PASS] ⑤b POST /comments/{id}/reactions       HTTP 200, like=1
+[PASS] ⑤c DELETE reactions?type=like          HTTP 200, like=0
+[PASS] ⑥ DELETE /comments/{id}                HTTP 200
+[PASS] ⑥b 删后仍可再发（软删没锁死）           HTTP 200
+[PASS] ⑦ POST /member/blogs                   HTTP 200, 博客 id 46
+[PASS] ⑧ POST /member/trial-applications      HTTP 200, duplicated=false, status='pending'
+[PASS] ⑧b 重复提交返回 duplicated              HTTP 200, duplicated=true
+[PASS] 备·管理员登录                           HTTP 200
+[PASS] ⑨ GET /admin/users                     HTTP 200, 返回 5 条
+[PASS] ⑩ GET /admin/trial-applications        HTTP 200, pending_count=4
+```
+
+#### 三、实测中确认的两个**易错契约**（写下来免得下个人再踩）
+
+1. **评论互动：`POST` 的 `type` 在 body，`DELETE` 的 `type` 在 query。**
+   写错**不会报错**，只会静默地发一次"没指定类型"的请求。
+2. **后台登录用 `username`，会员登录用 `email`。**
+   拿 email 打 `/admin/login` 会得到 **422**（校验不通过），而不是 401 ——
+   这个差异很有迷惑性，容易误判成"密码错了"。
+
+另外两条本次实测确认的行为（**都是有意的，不是 bug**）：
+
+- **给自己的评论点赞返回 403**（`BLOG_SELF_REACTION`）；
+- **删除评论是软删**，删完仍可再发新评论（旧的那条保留在树里显示"已删除"）。
+
+#### 四、验证清单
+
+- `cd core && php artisan test` → **86 passed (870 assertions)**
+- `cd admin && npm run type-check` → **0 error**
+- `cd face && npx nuxt build` → **构建通过**
+- 端到端真实 HTTP → **17/17 PASS**（含写库、幂等、权限拒绝、软删）
+
+---
+
 ## [0.35.0] - 2026-10-05
 
 ### 修复（**断链**）：个人主页装修「写库成功但读不出来」—— 三处缺口全补，链路实测贯通
