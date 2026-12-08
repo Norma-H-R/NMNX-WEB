@@ -12,6 +12,9 @@ Thumbs.db
 # 注意：这些文件清理掉之后，这一条也要一起删。
 /_*
 
+# 交接用的本地凭据（SSH / 数据库 / MCP token），**绝不入库**。
+HANDOFF.local.md
+
 # 依赖目录一律不入库。==
 # 这条是补的：内部子项目原先各自没有 .gitignore，一次 git add -A 就被全扫进来了。==
 node_modules/

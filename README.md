@@ -1,5 +1,10 @@
 # 南门拈星 · 网站
 
+> ⚠️ 这份 README 是 **0.25.0（2026-10-04，naive-ui 时期）的历史快照**。
+> 当前架构、功能、部署与交接状态，以 [`docs/OVERVIEW.md`](docs/OVERVIEW.md) 和
+> [`HANDOFF.md`](HANDOFF.md) 为准。
+> 凭据只放在本地 `HANDOFF.local.md`（已 gitignore，不入库）。
+
 > **版本 `0.25.0`** · 首个对外基线 **`v0.1.0`** · 最后更新 `2026-10-04`
 > 详细变更逐条见 [`core/docs/CHANGELOG.md`](core/docs/CHANGELOG.md)
 
