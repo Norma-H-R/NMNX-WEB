@@ -656,6 +656,7 @@ onMounted(() => {
 
 .count {
   margin-left: auto;
+  white-space: nowrap;
   font-size: 12px;
   color: #7c849b;
 }
