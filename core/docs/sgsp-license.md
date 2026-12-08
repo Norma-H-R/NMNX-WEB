@@ -44,6 +44,11 @@ DLL（MT5）──离线验签（长公钥）──► 初始码 / 叶子证书 
 
 payload：`SG` / 版本 1 / 标志 / 短公钥 32B / not_before u32 / not_after u32 / 保留。
 
+> v2 初始码的保留位 28..32 现在会写入 4 字节随机 nonce。
+> Ed25519 是确定性签名，payload 相同就会得到相同的码；同一秒内用同样参数连发多枚
+> （批量签发、连点两次）会撞码。nonce 让每枚码唯一，而解析只读到偏移 26，
+> 保留位不参与判定，所以**不影响 DLL 兼容性**。
+
 ### v3 心跳口令（短钥签）
 
 复用 32B 负载结构，版本字节改为 `3`，到期改为 `now + TTL`（默认 60 秒），
@@ -70,11 +75,23 @@ payload：`SG` / 版本 1 / 标志 / 短公钥 32B / not_before u32 / not_after 
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
-| POST | `/api/v1/admin/sgsp/issue` | `auth:admin` + `permission:license.create` | 后台发码 |
+| POST | `/api/v1/admin/sgsp/issue` | `auth:admin` + `permission:license.create` | 后台发码（可批量 1~50） |
+| POST | `/api/v1/admin/sgsp/verify` | `auth:admin` + `permission:license.read` | 后台只读校验 |
+| POST | `/api/v1/admin/sgsp/token` | `auth:admin` + `permission:license.read` | 生成测试口令 |
+| GET | `/api/v1/admin/sgsp/codes` | `auth:admin` + `permission:license.read` | 签发历史 + 统计 |
+| GET | `/api/v1/admin/sgsp/status` | `auth:admin` + `permission:license.read` | 短钥证书/服务状态 |
 | POST | `/api/v1/client/sgsp/token` | `client.sign` + `client.replay` + `throttle:120,1` | 换 5 秒口令 |
 | POST | `/api/v1/client/sgsp/verify` | 同上 | 验初始码 / 口令 |
 
 现有 License 模块一行未改；`.env` 只追加了 `SGSP_*` 三行。
+
+### 4.1 签发历史（`sgsp_codes`）
+
+后台「授权码」页会把每次签发记到 `sgsp_codes`（码、账户、经纪商、档位、产品、到期、
+备注、操作人），用于查询、统计与追溯。
+
+**它不参与验签**：删记录不会让码失效，改记录也不会改变码内容 —— 授权只看签名与到期。
+表由迁移 `2026_12_09_120000_create_sgsp_codes_table` 创建。
 
 ## 5. 本机签发机与隧道
 

@@ -840,6 +840,16 @@ Route::prefix('v1')->group(function () {
             Route::post('/sgsp/verify', [SgspController::class, 'verify'])
                 ->middleware('permission:license.read');
 
+            // 签发历史 / 测试口令 / 短钥服务状态
+            Route::get('/sgsp/codes', [SgspController::class, 'codes'])
+                ->middleware('permission:license.read');
+
+            Route::post('/sgsp/token', [SgspController::class, 'token'])
+                ->middleware('permission:license.read');
+
+            Route::get('/sgsp/status', [SgspController::class, 'status'])
+                ->middleware('permission:license.read');
+
             /*
             | 客户端检测（模块 18）。
             |

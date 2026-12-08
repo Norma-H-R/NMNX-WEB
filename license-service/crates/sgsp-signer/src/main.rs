@@ -116,6 +116,26 @@ fn license_json(lic: &License) -> serde_json::Value {
     })
 }
 
+/// 签发一枚 v2 码，并在保留位写 4 字节随机 nonce。
+///
+/// 为什么需要 nonce：Ed25519 是确定性签名，payload 相同 → 签名相同 → 码相同。
+/// 同一秒内用完全相同的参数连发多枚（批量签发、连续点两次），`expire_at` 相同，
+/// 就会得到重复的码。`sgsp-core` 的解析只读到偏移 26，保留位（27..32）不参与判定，
+/// 所以加 nonce **不会影响 DLL 兼容性** —— 签名覆盖的是完整 32 字节 payload。
+fn issue_code(sk: &SigningKey, lic: &License) -> String {
+    let mut payload = lic.to_payload();
+    let mut nonce = [0u8; 4];
+    let _ = getrandom::getrandom(&mut nonce);
+    payload[28..32].copy_from_slice(&nonce);
+
+    let sig = sk.sign(&payload);
+    let mut raw = [0u8; code::RAW_LEN];
+    raw[..code::PAYLOAD_LEN].copy_from_slice(&payload);
+    raw[code::PAYLOAD_LEN..].copy_from_slice(&sig.to_bytes());
+
+    STANDARD_NO_PAD.encode(raw)
+}
+
 fn handle_issue(mut req: tiny_http::Request, sk: &SigningKey) {
     let mut body = String::new();
     if req.as_reader().read_to_string(&mut body).is_err() {
@@ -172,7 +192,7 @@ fn handle_issue(mut req: tiny_http::Request, sk: &SigningKey) {
         lic.flags |= code::FLAG_DEMO;
     }
 
-    let text = code::issue(sk, &lic);
+    let text = issue_code(sk, &lic);
     reply(req, 200, json!({ "code": text, "license": license_json(&lic) }));
 }
 
