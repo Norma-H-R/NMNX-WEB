@@ -3,43 +3,52 @@
 declare(strict_types=1);
 
 use App\Modules\Audit\Http\Controllers\AdminAuditController;
+use App\Modules\Auth\Http\Controllers\AdminAccountController;
 use App\Modules\Auth\Http\Controllers\AdminAuthController;
 use App\Modules\Blog\Http\Controllers\AdminBlogController;
 use App\Modules\Blog\Http\Controllers\CommentController;
 use App\Modules\Blog\Http\Controllers\MemberBlogController;
-use App\Modules\Blog\Http\Controllers\PublicBlogController;
-use App\Modules\Content\Http\Controllers\AdminPostController;
 use App\Modules\Blog\Http\Controllers\PublicAuthorController;
+use App\Modules\Blog\Http\Controllers\PublicBlogController;
+use App\Modules\Client\Http\Controllers\AdminClientMonitorController;
+use App\Modules\Client\Http\Controllers\ClientReportController;
+use App\Modules\Client\Http\Controllers\ClientVerifyController;
 use App\Modules\Content\Http\Controllers\AdminAnnouncementController;
 use App\Modules\Content\Http\Controllers\AdminMomentController;
+use App\Modules\Content\Http\Controllers\AdminPostController;
 use App\Modules\Content\Http\Controllers\PublicAnnouncementController;
 use App\Modules\Content\Http\Controllers\PublicMomentController;
 use App\Modules\Content\Http\Controllers\PublicPostController;
 use App\Modules\Content\Http\Controllers\PublicReportController;
-use App\Modules\Support\Http\Controllers\AdminOverviewController;
 use App\Modules\Forum\Http\Controllers\AdminForumController;
 use App\Modules\Forum\Http\Controllers\AdminModeratorApplicationController;
 use App\Modules\Forum\Http\Controllers\MemberForumController;
 use App\Modules\Forum\Http\Controllers\MemberModeratorApplicationController;
 use App\Modules\Forum\Http\Controllers\PublicForumController;
-use App\Modules\Member\Http\Controllers\AdminUserController;
+use App\Modules\License\Http\Controllers\AdminLicenseController;
+use App\Modules\License\Http\Controllers\MemberLicenseController;
+use App\Modules\Sgsp\Http\Controllers\SgspController;
 use App\Modules\Media\Http\Controllers\AdminFileController;
 use App\Modules\Media\Http\Controllers\AdminMediaAccountController;
 use App\Modules\Media\Http\Controllers\MemberUploadController;
-use App\Modules\Product\Http\Controllers\AdminTrialApplicationController;
-use App\Modules\Product\Http\Controllers\MemberTrialApplicationController;
+use App\Modules\Member\Http\Controllers\AdminPointProductController;
+use App\Modules\Member\Http\Controllers\AdminUserController;
 use App\Modules\Member\Http\Controllers\MemberAuthController;
 use App\Modules\Member\Http\Controllers\MemberNotificationController;
+use App\Modules\Member\Http\Controllers\MemberPointController;
 use App\Modules\Member\Http\Controllers\MemberProfileController;
-use App\Modules\Product\Http\Controllers\AdminProductGrantController;
-use App\Modules\Product\Http\Controllers\MemberProductController;
 use App\Modules\Product\Http\Controllers\AdminProductController;
+use App\Modules\Product\Http\Controllers\AdminProductGrantController;
+use App\Modules\Product\Http\Controllers\AdminTrialApplicationController;
+use App\Modules\Product\Http\Controllers\MemberProductController;
+use App\Modules\Product\Http\Controllers\MemberTrialApplicationController;
 use App\Modules\Product\Http\Controllers\PublicProductController;
 use App\Modules\Rbac\Http\Controllers\PermissionController;
 use App\Modules\Rbac\Http\Controllers\RoleController;
+use App\Modules\Support\Http\ApiResponse;
+use App\Modules\Support\Http\Controllers\AdminOverviewController;
 use App\Modules\Support\Http\Controllers\AdminTaxonomyController;
 use App\Modules\Support\Http\Controllers\PublicTaxonomyController;
-use App\Modules\Support\Http\ApiResponse;
 use Illuminate\Support\Facades\Route;
 
 /**
@@ -269,6 +278,10 @@ Route::prefix('v1')->group(function () {
             |    会让原版块的讨论上下文断掉。真要移动是后台的 `forum.post.move`。
             */
             Route::prefix('forum')->group(function () {
+                // 我发过的帖子（用户中心"我的论坛"）—— **含已下架的**，
+                // 作者有权知道"我那篇被下架了"，过滤掉会让他以为帖子丢了。
+                Route::get('/posts', [MemberForumController::class, 'index']);
+
                 Route::post('/posts', [MemberForumController::class, 'store']);
                 Route::put('/posts/{post}', [MemberForumController::class, 'update']);
                 Route::delete('/posts/{post}', [MemberForumController::class, 'destroy']);
@@ -283,6 +296,40 @@ Route::prefix('v1')->group(function () {
             */
             Route::get('/product-grants', [MemberProductController::class, 'index']);
             Route::post('/product-grants', [MemberProductController::class, 'claim']);
+
+            /*
+            | 积分（模块 07）—— 用户中心里"积分 / 商城"那一块。
+            |
+            | ⚠️ **不挂 `permission:`**，理由与上面那组完全一样：这是"看自己的分、
+            |    换自己的分"，不是后台管理动作。身份由 `auth:member` 保证就够了。
+            |
+            | ⚠️ **越权在这里不可能发生**：三个动作全部只认令牌里的那个人，
+            |    没有任何"看某个别人"的入参 —— 从接口设计上堵死，而不是靠记得加 where。
+            |
+            | ⚠️ 兑换**刻意不做幂等**：它是消费，用户真的点了两次就该扣两次分
+            |    （用户确实想换两份）。防连点靠前端按钮 loading。
+            */
+            Route::get('/points', [MemberPointController::class, 'index']);
+            Route::get('/points/products', [MemberPointController::class, 'products']);
+            Route::post('/points/redeem', [MemberPointController::class, 'redeem']);
+
+            /*
+            | 我的授权码（模块 03 + 13）—— 用户中心里"授权 / 设备"那一块。
+            |
+            | ⚠️ **只看自己的**：收件人从**令牌**取，不接受任何传入的 user_id
+            |    （与 `/member/blogs`、`/member/notifications` 同一个规矩）。
+            |
+            | ⚠️ 这里**没有 `permission:`** —— 它不是后台管理动作，
+            |    而是"看自己的东西"，身份由 `auth:member` 保证就够了。
+            |
+            | ⚠️ 参数用**数字 id**（`{license}`）而不是 license_key：
+            |    会员列表里本来就带 id；而 key 含连字符与大小写，放 URL 容易被中间层改写。
+            */
+            Route::get('/licenses', [MemberLicenseController::class, 'index']);
+            Route::get('/licenses/{license}', [MemberLicenseController::class, 'show']);
+
+            // 解绑设备（换机腾名额）：控制器里会做"码是我的 + 绑定属于这张码"两重校验
+            Route::post('/licenses/{license}/activations/{activation}/unbind', [MemberLicenseController::class, 'unbind']);
 
             /*
             | 附件上传（模块 15 Media 的公共部分）。
@@ -410,6 +457,33 @@ Route::prefix('v1')->group(function () {
             Route::post('/roles', [RoleController::class, 'store'])->middleware('permission:system.role');
             Route::patch('/roles/{role}', [RoleController::class, 'update'])->middleware('permission:system.role');
             Route::delete('/roles/{role}', [RoleController::class, 'destroy'])->middleware('permission:system.role');
+
+            /*
+            | 管理员账号（2026-10-09 补）——「管理员设置」页的增删改。
+            |
+            | ⚠️ 权限用 `system.admin`（"指定谁是管理员并分配权限"），语义正好 ——
+            |    不必为它另造一个键。四条全挂它，因为**它们干的是同一件事**：
+            |    谁能进后台、以什么身份进。把"添加"和"移除"拆成两个键会出现
+            |    "能加不能删"这种没人想要的中间态（加错了还得找别人来收拾）。
+            |
+            | ⚠️ 路由参数是**总表用户 id**（`{user}`）而不是 `admins.id`：
+            |    界面按人操作，而 `admins.id` 对运营是个没有意义的内部编号。
+            |    找不到对应的 `admins` 行时，服务层会给出人话错误（不是 404）。
+            |
+            | ⚠️ 三个写操作都要求请求体带 `confirm`（服务端二次确认）——
+            |    它们会**发/收回后台权限**，是本项目最敏感的一类动作。
+            */
+            Route::get('/admins', [AdminAccountController::class, 'index'])
+                ->middleware('permission:system.admin');
+
+            Route::post('/admins', [AdminAccountController::class, 'store'])
+                ->middleware('permission:system.admin');
+
+            Route::patch('/admins/{user}', [AdminAccountController::class, 'update'])
+                ->middleware('permission:system.admin');
+
+            Route::delete('/admins/{user}', [AdminAccountController::class, 'destroy'])
+                ->middleware('permission:system.admin');
 
             /*
             | 官方文章（模块 02）—— 后台增删改。
@@ -558,17 +632,52 @@ Route::prefix('v1')->group(function () {
                 ->middleware('permission:media.channel');
 
             /*
-            | 版主申请（模块 11）—— **只有读**。
+            | 积分商品（模块 07）—— 官网积分商城里"攒分能换什么"。
             |
-            | 通过 / 拒绝刻意没做：通过会**真的给人挂上版块管理权限**，
-            | 属于发权限的高危动作，与"资格申请的通过"同一类，
-            | 按用户要求与安全那批一起做（独立权限点 + 二次确认 + 审计留痕）。
+            | ⚠️ 权限**分两档**：看清单（`point.product.read`）与改价/上下架/删除
+            |    （`point.product.manage`）。合并的话，"能看一眼"就等于"能改价"——
+            |    而改价是对外承诺（首页商城的价格立刻变）。
             |
-            | 但现在至少运营**看得到申请内容并线下联系** ——
-            | 这比"看不见"好得多，也不用等安全那批。
+            | ⚠️ 三条写操作都要求请求体带 `confirm`（改价与下架影响对外展示，
+            |    不该被一次误触或一个脚本改掉）。
+            |
+            | ⚠️ 删除是**物理删除**，但历史兑换记录不会丢（关联置空 + 名字与分数快照）。
+            |    返回里的 `redemptions_kept` 告诉运营有多少条记录受这次删除影响 ——
+            |    这个数字让他能自己判断"要不要改成下架"。界面上也要这么提示。
+            */
+            Route::get('/point-products', [AdminPointProductController::class, 'index'])
+                ->middleware('permission:point.product.read');
+
+            Route::post('/point-products', [AdminPointProductController::class, 'store'])
+                ->middleware('permission:point.product.manage');
+
+            Route::patch('/point-products/{product}', [AdminPointProductController::class, 'update'])
+                ->middleware('permission:point.product.manage');
+
+            Route::delete('/point-products/{product}', [AdminPointProductController::class, 'destroy'])
+                ->middleware('permission:point.product.manage');
+
+            /*
+            | 版主申请（模块 11）—— 读 + 通过/拒绝（2026-10-09 补齐）。
+            |
+            | ⚠️ 权限**刻意分两档**，别图省事合并：
+            |     `forum.read`       看列表（每个能看论坛的人都有）
+            |     `forum.moderator`  通过 / 拒绝（**发权限**的动作）
+            |   合并的话，"能看申请"就等于"能给人挂版主"。
+            |   也**不用** `user.role`：那是 owner 才有的全局改身份键，
+            |   让论坛运营去要它，等于顺手把改超管的钥匙也给了。
+            |
+            | ⚠️ 通过挂的是**全站版主**（角色 moderator），不是"只管他申请的那个版块" ——
+            |    本项目没有"版块 × 版主"的关联表，申请里的 board_id 是**意向记录**。
             */
             Route::get('/moderator-applications', [AdminModeratorApplicationController::class, 'index'])
                 ->middleware('permission:forum.read');
+
+            Route::post('/moderator-applications/{application}/approve', [AdminModeratorApplicationController::class, 'approve'])
+                ->middleware('permission:forum.moderator');
+
+            Route::post('/moderator-applications/{application}/reject', [AdminModeratorApplicationController::class, 'reject'])
+                ->middleware('permission:forum.moderator');
 
             /*
             | 审计日志（模块 05）—— 后台审计页此前是**整页死数据**。
@@ -607,13 +716,36 @@ Route::prefix('v1')->group(function () {
             |      `user.read`   → 列表（浏览用户）
             |      `user.detail` → 详情（"查看完整资料与业务数据"，含邮箱手机授权轨迹）
             |
-            | ⚠️ **写接口刻意还没做**（改身份 / 配权限 / 封禁 / 禁言）：
-            |    其中"给他人授予权限"是提权最敏感的入口，而全项目至今没有写 user_permissions
-            |    的代码。它要单独一轮设计（不许改自己角色、不许改 owner、服务层再校验一次），
-            |    见 AdminUserController 的类注释与 docs/security.md 的 P1-3。
+            | ⚠️ **写接口（2026-10-09 补齐）**：此前刻意留白，因为"给他人授予权限"是
+            |    提权最敏感的入口。现在按"安全统一设计"补齐，每个动作一个独立权限点，
+            |    服务端二次确认（请求体要带 confirm），并且全部写审计：
+            |      · 改资料     `user.edit`        —— 只动昵称/邮箱/简介，**动不了**状态与身份
+            |      · 禁言/解除  `user.mute`        —— active ↔ muted（被封禁的人要先解封）
+            |      · 封禁/解封  `user.ban`         —— active ↔ banned（封了立刻登不进来）
+            |      · 改身份     `user.role`        —— **不许改自己、不许改 owner、不许指派 owner**
+            |      · 配个人权限 `user.permission`  —— 传**最终生效全集**，差集由服务端算
+            |
+            |    ⚠️ `user.status`（禁用 / 恢复）**刻意没有对应的独立路由**：
+            |      `MemberStatus` 只有三态，而"禁用"与"禁言"在这个状态机里是同一个值，
+            |      再开一条路由只是同一件事换个名字（详见 AdminUserController 的类注释）。
             */
             Route::get('/users', [AdminUserController::class, 'index'])->middleware('permission:user.read');
             Route::get('/users/{user}', [AdminUserController::class, 'show'])->middleware('permission:user.detail');
+
+            Route::patch('/users/{user}', [AdminUserController::class, 'update'])
+                ->middleware('permission:user.edit');
+
+            Route::post('/users/{user}/mute', [AdminUserController::class, 'mute'])
+                ->middleware('permission:user.mute');
+
+            Route::post('/users/{user}/ban', [AdminUserController::class, 'ban'])
+                ->middleware('permission:user.ban');
+
+            Route::post('/users/{user}/role', [AdminUserController::class, 'role'])
+                ->middleware('permission:user.role');
+
+            Route::put('/users/{user}/permissions', [AdminUserController::class, 'permissions'])
+                ->middleware('permission:user.permission');
 
             /*
             | 资格申请（用户要的"试用申请在后台做好通知"）。
@@ -622,12 +754,22 @@ Route::prefix('v1')->group(function () {
             | （不受 status 筛选影响）—— 刻意不建 notifications 表：
             | 能算出来的东西不存第二份，否则迟早漂成"红点 3、实际 5"。
             |
-            | ⚠️ 通过 / 拒绝本轮**刻意没做**：那是会**发资格**的决定性动作，
-            |    比"改个昵称"重得多。按"安全统一设计"的要求，它与用户写接口一批做
-            |    （权限点、二次确认、审计留痕）。
+            | ⚠️ 通过 / 拒绝（2026-10-09 补齐）挂 `product.grant`（"发放资格"）——
+            |    与看列表的 `product.read` **分开**：看申请清单只是浏览别人的表单，
+            |    而通过会**真的发一份权益出去**。共用一个键会出现
+            |    "只是来看看的人也能一键发资格"。
+            |
+            | ⚠️ 两条路由都是 POST + `{id}/动作` 的形式，**不用 PATCH 改 status**：
+            |    通过要联动发资格（两件事必须原子），它不是"改一个字段"。
             */
             Route::get('/trial-applications', [AdminTrialApplicationController::class, 'index'])
                 ->middleware('permission:product.read');
+
+            Route::post('/trial-applications/{application}/approve', [AdminTrialApplicationController::class, 'approve'])
+                ->middleware('permission:product.grant');
+
+            Route::post('/trial-applications/{application}/reject', [AdminTrialApplicationController::class, 'reject'])
+                ->middleware('permission:product.grant');
 
             /*
             | 博客管理（模块 10 R19）。
@@ -643,6 +785,92 @@ Route::prefix('v1')->group(function () {
 
             Route::post('/blogs/{blog}/hide', [AdminBlogController::class, 'hide'])
                 ->middleware('permission:blog.publish');
+
+            /*
+            | 授权码（模块 03）—— 后台的签发与回收。
+            |
+            | ⚠️ 权限**分得很细**，用的是 `RbacSeeder` 里早就登记好的那组 `license.*`：
+            |     license.read      列表 / 详情 / 产品下拉（只是浏览）
+            |     license.create    发码（会造出一张客户**能真正跑起来**的凭证）
+            |     license.extend    续期（真金白银的权益）
+            |     license.transfer  解绑设备（客户换机器时能不能继续用就看它）
+            |     license.revoke    吊销（**立刻断掉**客户的交易主机）
+            |   别图省事全挂 license.read —— 那等于"能看一眼"就等于"能发能撤"。
+            |
+            | ⚠️ 路由参数用**数字 id**（`{license}`）而不是 license_key：
+            |   key 里含连字符与大小写，放 URL 里容易被中间层改写；后台列表本来就带 id。
+            |
+            | ⚠️ `/licenses/options` **必须在 `/licenses/{license}` 之前**注册：
+            |   Laravel 按注册顺序匹配、先命中先赢；反了的话 `options` 会被当成一个 id，
+            |   然后返回"授权码不存在"这种让人摸不着头脑的 404。
+            */
+            Route::get('/licenses', [AdminLicenseController::class, 'index'])
+                ->middleware('permission:license.read');
+
+            Route::post('/licenses', [AdminLicenseController::class, 'store'])
+                ->middleware('permission:license.create');
+
+            // 发码表单的下拉：认识哪些产品（由 DriverManager 提供，不是前端写死的字典）
+            Route::get('/licenses/options', [AdminLicenseController::class, 'options'])
+                ->middleware('permission:license.read');
+
+            Route::get('/licenses/{license}', [AdminLicenseController::class, 'show'])
+                ->middleware('permission:license.read');
+
+            Route::post('/licenses/{license}/extend', [AdminLicenseController::class, 'extend'])
+                ->middleware('permission:license.extend');
+
+            Route::post('/licenses/{license}/revoke', [AdminLicenseController::class, 'revoke'])
+                ->middleware('permission:license.revoke');
+
+            // 解绑某台设备（换机器）：控制器里还会校验这个绑定属于这张码
+            Route::post('/licenses/{license}/activations/{activation}/unbind', [AdminLicenseController::class, 'unbind'])
+                ->middleware('permission:license.transfer');
+
+            /*
+            | SGSP 授权（独立通道，与上面的 NMNX License 模块无关）。
+            |   发码：长钥在签发机上签，服务端只转发；
+            |   心跳：短钥在服务器签，TTL 默认 60 秒。
+            | 权限沿用 license.create，与现有发码动作保持一致。
+            */
+            Route::post('/sgsp/issue', [SgspController::class, 'issue'])
+                ->middleware('permission:license.create');
+
+            // 只读校验：客服核对客户手里的码 / 口令，不消耗、不写库
+            Route::post('/sgsp/verify', [SgspController::class, 'verify'])
+                ->middleware('permission:license.read');
+
+            /*
+            | 客户端检测（模块 18）。
+            |
+            | 后台只看"哪台客户端活着、上面有哪些账户"，以及**下发通知**。
+            |
+            | ⚠️ 权限分两档：`client.read` 看，`client.notify` 发（封禁 / 到期 / 解封）。
+            |    "能看"不等于"能封" —— 封禁是对客户的强制动作，要单独一个键。
+            |
+            | ⚠️ `/{device}` 的绑定键是**主键 id**，不是 `client_uid`：
+            |    uid 是客户端自己生成的，长且不可读；后台列表本来就带 id。
+            */
+            Route::get('/client-devices', [AdminClientMonitorController::class, 'index'])
+                ->middleware('permission:client.read');
+
+            Route::get('/client-devices/{device}', [AdminClientMonitorController::class, 'show'])
+                ->middleware('permission:client.read');
+
+            // 通知历史（分页）：详情接口只给最近 20 条，查历史走这条
+            Route::get('/client-devices/{device}/notices', [AdminClientMonitorController::class, 'notices'])
+                ->middleware('permission:client.read');
+
+            /*
+             * 下发通知（**唯一入口**）：`type` 只有 ban / unban / expire 三种。
+             *
+             * ⚠️ 原来还有一条 `POST /{device}/unban`，2026-11-22 **合并进来了**：
+             *    解封既要把状态改回 `none`，也要给客户端发一条"已解封"——
+             *    两件事分开做时，解封那条只有状态变化、没有消息，
+             *    客户端界面上的封禁提示就永远收不起来。
+             */
+            Route::post('/client-devices/{device}/notices', [AdminClientMonitorController::class, 'notify'])
+                ->middleware('permission:client.notify');
 
             /*
             | 产品管理（模块 14 R16）。
@@ -753,13 +981,68 @@ Route::prefix('v1')->group(function () {
     });
 
     /*
-    | EA 客户端：签名 + 授权码 + 幂等。
-    | 统一入口 POST /client/ea/verify，另加别名路由 /client/ea/{product_code}/verify
-    | 内部转发到同一处理器；驱动体系落在 app/Modules/License/Drivers。
-    | 按用户要求，**这块暂不实现，后续单独详细规划**（见 docs/modules/04-client.md）。
+    | EA 客户端（模块 04）：签名 + 授权码 + 幂等。
+    |
+    | 两个入口，**同一个控制器方法**（别名路由不是第二套实现）：
+    |   POST /client/ea/verify                    统一入口
+    |   POST /client/ea/{product_code}/verify     别名：把产品写在 URL 上
+    |
+    | ⚠️ 别名路由是「每个 EA 有自己的 URL」这个直觉诉求的满足方式。
+    |    **新增 EA 产品时不要再加第三个端点** —— 加一个 Driver 即可
+    |    （`app/Modules/License/Drivers`，见 03-license.md 的驱动体系）。
+    |
+    | ⚠️ 这一组**不挂 auth**：身份由 HMAC 签名证明（EA 不是用户，没有令牌）。
+    |    也没有 `permission:`（EA 不是后台角色）。
+    |    真正的闸是中间件链：client.sign → client.replay → throttle:ea-verify。
+    |
+    | ⚠️ 响应**不套 `{code,message,data,meta}` 信封**（MQL 解析越简单越好）：
+    |    成功与业务拒绝都是顶层 `{ active, grace_until, expires_at, server_time, sign, reason }`；
+    |    只有**协议层错误**（签名 / 时间窗 / nonce）才用信封，方便 EA 侧按 `code` 区分。
     */
     Route::prefix('client')->group(function () {
-        //
+        Route::post('/ea/verify', [ClientVerifyController::class, 'verify'])
+            ->middleware(['client.sign', 'client.replay', 'throttle:ea-verify']);
+
+        Route::post('/ea/{product_code}/verify', [ClientVerifyController::class, 'verify'])
+            ->middleware(['client.sign', 'client.replay', 'throttle:ea-verify']);
+
+        /*
+        | SGSP 授权（独立通道）：5 秒心跳口令 + 验签。
+        | 与 /ea/verify 共用客户端签名中间件，但业务完全独立；
+        | 120 次/分钟是给"整间办公室共用一个出口 IP"留的余量。
+        */
+        Route::post('/sgsp/token', [SgspController::class, 'token'])
+            ->middleware(['client.sign', 'client.replay', 'throttle:120,1']);
+
+        Route::post('/sgsp/verify', [SgspController::class, 'verify'])
+            ->middleware(['client.sign', 'client.replay', 'throttle:120,1']);
+
+        /*
+        | 客户端检测（模块 18）：状态上报 + 通知领取。
+        |
+        | 与上面的 `ea/verify` 是**两条通道**，共用一把 app 密钥（`client_apps`），
+        | 但待签串不同（上报里没有 license_key，一台客户端管多个账户）。
+        |
+        | ⚠️ 同样不挂 `auth` / `permission:`：客户端不是后台角色，身份靠 HMAC 证明。
+        | ⚠️ `throttle:120,1` 按 IP 限流（每分钟 120 次）。**别按 client_uid 限** ——
+        |    一台机器重装后 UID 会变，按 UID 限流等于没有限流。
+        |    120 是因为可能有整间办公室共用一个出口 IP。
+        | ⚠️ 别名路由 `/reports/{product_code}` 与统一入口**是同一个控制器方法**，
+        |    不要再写第二套实现（产品写在 URL 上只是"看着更像专属接口"）。
+        */
+        Route::post('/reports', [ClientReportController::class, 'store'])
+            ->middleware(['client.report', 'throttle:120,1']);
+
+        Route::post('/reports/{product_code}', [ClientReportController::class, 'store'])
+            ->middleware(['client.report', 'throttle:120,1']);
+
+        // 只拉通知（不上报状态时用）：不标记已下发，标记靠下面的 ack
+        Route::get('/notices', [ClientReportController::class, 'notices'])
+            ->middleware(['client.report', 'throttle:120,1']);
+
+        // 客户端确认收到：幂等，重复 ack 不报错
+        Route::post('/notices/ack', [ClientReportController::class, 'ack'])
+            ->middleware(['client.report', 'throttle:120,1']);
     });
 
 });

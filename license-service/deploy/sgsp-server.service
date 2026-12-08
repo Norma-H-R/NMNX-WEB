@@ -1,0 +1,24 @@
+[Unit]
+Description=SGSP license server (short key)
+After=network.target
+
+[Service]
+Type=simple
+User=sgsp
+Group=sgsp
+ExecStart=/opt/nmnnx/sgsp-src/target/release/sgsp-server /etc/nmnnx/sgsp/server.json
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryDenyWriteExecute=true
+LockPersonality=true
+IPAddressAllow=localhost
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

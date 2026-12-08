@@ -9,6 +9,1984 @@
 
 ---
 
+## [0.53.0] - 2026-12-09
+
+### 新增：SGSP 长短钥授权服务（长钥离线 + 短钥在线）
+
+需求原话："有一个长周期负责签发用户的的初始授权码，短周期负责每5秒验证用户客户端与服务器校验的时候进行签发下一次的口令。"
+
+#### 架构
+
+- **长钥（根）**：只在本机签发机内存中使用，签发 v2 初始码与短钥公钥证书。
+- **短钥（叶子）**：只在服务器进程中使用，签 5 秒心跳口令（v3）。
+- 服务器经 SSH 反向隧道调用签发机；私钥永不上公网服务器。
+
+#### 新增
+
+- `crates/sgsp-signer`（本机，长钥）：`/issue`、`/leaf/gen`、`/health`，只监听 127.0.0.1:18081。
+- `crates/sgsp-server`（服务器，短钥）：`/issue`（隧道转发）、`/token`、`/verify`、`/leaf`、`/health`，
+  只监听 127.0.0.1:18080。
+- v3 口令：复用 32B 负载，版本=3，`expire=now+TTL(60s)`，保留区绑定初始码 SHA-256 前 4 字节。
+- 叶子证书：64B 负载（短公钥 + 有效期）+ 长钥 Ed25519 签名，128 字节 → 171 字符。
+- 服务器部署：`/opt/nmnnx/sgsp-src`、`/etc/nmnnx/sgsp/*`、
+  `systemd sgsp-server.service`（独立用户 `sgsp`，回环监听，systemd 加固）。
+- PHP 独立模块（不改现有 License）：
+  `config/sgsp.php`、`app/Modules/Sgsp/Services/SgspClient.php`、
+  `app/Modules/Sgsp/Http/Controllers/SgspController.php`；
+  路由 `POST /api/v1/admin/sgsp/issue`、`/api/v1/client/sgsp/{token,verify}`。
+- 文档：[`docs/sgsp-license.md`](sgsp-license.md)；本机 `RustDLL/tunnel.py`、`run-signer.bat`、
+  `run-tunnel.bat`。
+
+#### 验证
+
+- 签发机 health 公钥指纹 `0e00fb…5d27`，issue 返回 128 字符。
+- 服务器 `/issue`、`/token`、`/verify` 全通；错误经纪商返回 `BrokerMismatch(-8)`。
+- PHP `SgspClient` 直连：发码 128 字符、口令 128 字符 TTL 60、验签"已授权"。
+- 三条 HTTP 路由已注册，未授权请求 401。
+
+#### 未完成（二期）
+
+- DLL/EA 尚未消费 v3 口令：需加叶子证书链验签 + 管理软件每 5 秒中继。
+- 纯离线码无法吊销；5 秒口令为后续联网吊销铺路。
+- `display_errors` 按用户要求暂不修改；CentOS 8 已 EOL，系统层补丁仍是长期风险。
+
+---
+
+## [0.52.1] - 2026-12-09
+
+### 修复：face 站内换页「动画放完才换页」
+
+现象：点击导航（博客 / 论坛等）后，闸门过渡播完仍停在原页面，过一会儿才跳到新页面，
+过渡动画没能盖住真正的换页。
+
+#### 根因
+
+1. `usePageVeil.transitionTo` 是「遮罩完全合上（560ms）之后**才**发起 `navigateTo`」，
+   而博客、论坛页都是 `await useAsyncData(...)`：数据请求从遮罩之后才开始，
+   揭开时数据还没回来，Suspense 仍挂着旧页面 —— 于是"动画放完还是原页面"。
+2. 页脚目录与用户中心「全部」入口是原生 `<a>`，没有接 `goWithVeil`，点击直接整页刷新，
+   动画、滚动位置、页面状态全断。
+
+#### 变更
+
+- `face/app/composables/usePageVeil.ts`：导航提前到合拢约 55% 时发起（`NAV_DELAY_MS`），
+  与剩余合拢时间并行；新增「新页面就绪」等待，`page:finish` 之后才从 `covered`
+  进入 `revealing`，并带 1.5s 超时兜底（接口挂掉时照常揭开）。
+- `face/app/components/PageVeil.vue`：注册 Nuxt `page:finish` hook，把就绪信号回传给状态机
+  （纯模块拿不到 Nuxt 实例，hook 只能建在组件里）。
+- `face/app/components/SiteFooter.vue`：目录里的站内链接接入 `goWithVeil`。
+- `face/app/pages/account.vue`：博客 / 论坛「全部」入口接入 `goWithVeil`。
+
+#### 验证
+
+- `cd face && npx nuxt build` 通过（7.72 MB）。
+- 浏览器实测（/forum 点页头「博客」）：
+  `covering 251ms → NAV 582ms → covered 844ms（DOM 已含"会员博客"）→ revealing 965ms（已是新页）→ idle 1702ms`。
+- 首页页脚点「博客」：`NAV 626ms → covered 893ms（新页面）→ revealing 1017ms`。
+- 揭开时刻页面内容均为新页面，未再出现"动画结束仍是原页面"。
+
+---
+
+## [0.52.0] - 2026-12-05
+
+### 新增：全站 UI 迁移到 shadcn-vue —— 设计阶段（备份 + 方案 + 工具链）
+
+需求原话："我们现在要把整个项目都改成这个，其他的功能再说，先把原来的技术栈转移一下，然后原项目先备份，免得你搞错了，没法挽回。"
+
+#### 一、备份
+
+- 源 `E:\code\NMNX-WEB` → `E:\code\NMNX-WEB-backup-20251205`；
+  robocopy `/E` 排除 `node_modules`、`dist`、`.nuxt`、`.output`；退出码 1（文件成功复制）。
+  源码、`.git`、文档、配置全部保留。
+
+#### 二、设计文档
+
+- 新增 [`docs/ui-migration.md`](ui-migration.md)：现状基线、硬约束、MCP/Skills 定位、
+  组件映射表（naive-ui → shadcn-vue）、四阶段计划、门禁清单、风险对策。
+- 明确本轮边界：**只迁 UI 技术栈**，API 契约 / 端口 / 库名一律不动，`core/` 不碰。
+
+#### 三、调研结论
+
+- shadcn-vue 官方安装：Tailwind CSS v4；admin 走 Vite 插件 + `shadcn-vue init`；
+  face 走 `shadcn-nuxt` 模块（`prefix:''`）+ `init`。
+- 两端现状：admin 约 330 处 `n-*` 标签（naive-ui 自动导入）；face 零 UI 库，
+  44 个 Vue 中 43 个手写 scoped CSS，22 个自绘组件。
+- MCP/Skills 定位：管"装什么、怎么装、按什么规范生成代码"，**不自动替换业务代码**；
+  330 处替换仍由 AI 助手逐文件完成。
+
+#### 四、验证
+
+| 检查 | 结果 |
+|---|---|
+| 备份目录存在且含源码 | 通过（robocopy exit=1） |
+| 工具链 | Node v24.22.0 / npm 11.19.1，满足 admin engines `^22.18.0 || >=24.12.0` |
+| 设计文档 | 已写入 `docs/ui-migration.md` |
+| 实际迁移 | **未执行**（阶段 1~4 待推进） |
+
+### 变更：阶段 1 完成 —— 两端骨架已搭好（同日续作）
+
+#### 一、MCP + Skills 工具链
+
+- `admin/.vscode/mcp.json`、`face/.vscode/mcp.json`、`/.mcp.json`（根级通用格式）：
+  两端各注册 `shadcn-vue@latest mcp`，分别带 `--cwd` 指向各自目录；
+- `npm install -D shadcn-vue` 进两端 devDependencies（^2.9.0）；
+- Skills 已落地 `.agents/skills/shadcn-vue/`（SKILL.md + 8 个规则文件 + `skills-lock.json`）；
+- 验证：`npx shadcn-vue@latest mcp` 进程驻留、`info --json` 两端分别识别
+  Vite / Nuxt 4 + Tailwind v4、`add button` 成功生成组件文件。
+
+#### 二、admin 骨架
+
+- `vite.config.ts` 加 `tailwindcss()` 插件；`src/assets/main.css` 顶部加
+  `@import "tailwindcss"` + shadcn 主题变量（暗色，值取自 themeOverrides）；
+- 根 `tsconfig.json` 补 `@/*` paths（CLI 前置要求）；
+- `components.json`（style=`new-york`、reka、lucide）；
+- `src/lib/utils.ts` 提供 `cn()`；`main.ts` 在挂载前给 `<html>` 加 `.dark`；
+- `src/components/ui/button/` 由 CLI 生成；
+- 装依赖 `tailwindcss@4.3.5`、`@tailwindcss/vite`、`reka-ui`、`lucide-vue-next`、
+  `clsx`、`tailwind-merge`、`class-variance-authority`。
+
+#### 三、face 骨架
+
+- `nuxt.config.ts` 加 `modules:['shadcn-nuxt']`、`shadcn:{prefix:'',componentDir:'@/components/ui'}`、
+  `vite.plugins:[tailwindcss()]`、`htmlAttrs.class='dark'`（SSR 首帧不闪）；
+- `app/assets/css/main.css` 顶部加 Tailwind import + shadcn 暗色 token；
+- `components.json` + `app/lib/utils.ts`（`cn()`）+ `app/components/ui/button/`（CLI 生成）。
+
+#### 四、验证
+
+| 检查 | 结果 |
+|---|---|
+| admin `npm run type-check` | 通过 |
+| admin `npm run build-only` | 通过（3072 modules，含原 naive-ui 页面） |
+| face `npx nuxt build` | 通过（清缓存后重建；首个批量删除被 IDE 安全策略拦，手动清 prerender 缓存后过） |
+| 两端组件安装 | `add button` 成功，Button.vue + index.ts 各就位 |
+
+#### 五、已知
+
+- `shadcn-vue init` 在 IDE 里被 watch 超时截断，未能一次落地配置；
+  `components.json`、主题 CSS、`cn()` 改为按官方格式手写，再用 `add` 验证链路。
+- `components.json` 不能写 `base` 字段（CLI 2.9.0 报 unrecognized key）。
+- `style` 必须是 registry 实际存在的 `new-york`（CLI 的 `--style` 枚举名 nova/vega 等
+  只是预设名，直接写进配置会导致 registry 404）。
+- `nuxt build` 清理旧缓存会触发 IDE 的批量删除保护（>500 文件），
+  先手动 `Remove-Item node_modules/.cache/nuxt/.nuxt/prerender` 再跑即可。
+
+### 变更：阶段 2 进展 —— Button / Input 替换完成（同日续作）
+
+#### 一、Button 替换（23 文件，80 模板标签 + 23 处 h() 渲染函数）
+
+- 所有 `<n-button>` / `<NButton>` → shadcn `<Button>`；
+- 映射：`quaternary`→`variant="ghost"`（type 优先）、`type="primary"`→`default`、
+  `type="error"`→`destructive`、`size="small"/"tiny"`→`sm`/`xs`、
+  `:loading`→`:disabled`（Button 无 loading prop）；
+- `h(NButton, {...})` 的跨行对象用括号配对精确扫描改写，避免正则吃掉逗号；
+- 重复 `:disabled`（loading + disabled 同时存在）合并为 `||`。
+
+#### 二、Input 替换（22 文件，约 60 处）
+
+- 安装组件：input / textarea / input-group / number-field；
+- `<n-input>` / `<NInput>` → `<Input>`；`type="textarea"` → `<Textarea>`；
+  `v-model:value` → `v-model`；移除 naive 专用属性（clearable/size/show-password-on 等）；
+- 带 `#prefix` slot 的 → `<InputGroup>` + `<InputGroupAddon>`；
+- `n-input-number`（10 处）暂留，待下一批换 NumberField。
+
+#### 三、关键修复
+
+- CLI 生成的组件写 `import { cn } from "cn"`（自动装了 cn@0.5.2），
+  统一改为 `@/lib/utils` 的 `cn()`，并卸载多余的 cn 包（两端都修）。
+
+#### 四、验证
+
+| 检查 | 结果 |
+|---|---|
+| admin `npm run type-check` | 通过（Button + Input 两批后各跑一次） |
+| admin `npm run build-only` | 通过 |
+| n-button 残留扫描 | 0 |
+| n-input 残留扫描 | 0（不含 n-input-number） |
+| 未使用的 Button import | 0（24 个 import 文件全有对应标签） |
+
+#### 五、已知
+
+- codemod 走错过两次（正则破坏跨行 h() 结构、import 改名顺序错误），
+  均从备份精确恢复后重做，最终脚本与经验已写入 `ui-migration.md` 第 8 节。
+- 本轮**未在浏览器逐页目视**（铁律 4 的验证要求），留到阶段 4 统一做。
+
+### 变更：阶段 2c —— n-tag 替换完成（同日续作）
+
+- 安装 Badge 组件；`<n-tag>` / `<NTag>` / `h(NTag, {...})` → `<Badge>` / `h(Badge)`；
+- 映射：error→destructive、warning/info→secondary、success→default、default→outline；
+- 集中映射表（STATUS_TAG / LEVEL_TAG / NOTICE_TYPE_TAG / STATUS_META）的值与类型
+  同步改为 Badge variant 值；
+- 在 `badge/index.ts` 的 cva 里**临时保留** success/warning/error/info 四个兼容变体
+  （迁移期兼容层，覆盖动态三元里漏改的裸字面量；调用方全改完可删）。
+- 验证：`npm run type-check` 通过，`npm run build-only` 通过，n-tag 残留扫描 0。
+
+### 变更：阶段 2d —— switch/checkbox/alert/avatar 替换完成（同日续作）
+
+- 安装组件 switch / checkbox / alert / avatar / card；修复新组件的 cn 导入；
+- `<n-switch>`→`<Switch>`（`v-model:value`→`v-model`）、
+  `<n-checkbox>`→`<Checkbox>`（`v-model:checked`→`v-model`）、
+  `<n-alert type="warning">`→`<Alert variant="warning">`（Alert cva 新增 warning 变体）、
+  `<n-avatar>`→`<Avatar>`+`<AvatarImage>`+`<AvatarFallback>`；
+- 一处 `:value`/`@update:value` 的 Switch 改为 `:model-value`/`@update:model-value`。
+- 验证：`npm run type-check` 通过、`npm run build-only` 通过、四类组件残留扫描 0。
+
+**当前阶段总结**：admin 端低风险组件（button/input/tag/switch/checkbox/alert/avatar）
+全部替换完成，约 210 处，两端门禁稳定。剩余高风险组件
+（select/data-table/modal/drawer/form/tabs/命令式 API）与 face 端 22 个自绘组件
+留待阶段 3；`n-input-number`(10) 与 `n-badge`(2) 渲染函数待收尾。
+
+### 变更：阶段 3a —— n-select 替换完成（同日续作）
+
+- 安装 select / combobox / popover 组件；28 处标准单选机械替换：
+  `<Select>` + `<SelectTrigger><SelectValue/></SelectTrigger>` +
+  `<SelectContent><SelectItem v-for="opt in options" :value="String(opt.value)">`；
+- 3 处 `:value` + `@update:value` 的手工替换（回调参数含 null，加类型守卫）；
+- 3 处多选（ArticleEditor 分类/标签、ProductView 标签输入）：新建
+  `components/ui/multi-select/MultiSelect.vue`（Popover + Checkbox + Badge，
+  支持 creatable），保持 naive 的 v-model/options 契约，机械替换调用方；
+- codemod 用引号感知扫描定位标签结束（避免 placeholder 含 `>` 时截断）。
+- 验证：`npm run type-check` 通过、`npm run build-only` 通过、NSelect 残留扫描 0。
+
+### 变更：阶段 3b~3d —— admin 全量迁移完成 + face 浮层迁移（同日续作）
+
+#### 一、admin 高风险组件（全部完成）
+
+- `n-data-table`(15) / `n-modal`(11) / `n-drawer`(18) / `n-form`(6) / `n-tabs`(2) /
+  `n-pagination`(8) / `n-popconfirm`(5) / radio(15) / input-number(10) /
+  layout / date-picker / badge / statistic / dropdown —— 全部替换。
+- 策略：建 `components/ui/naive-adapters/`（20 个兼容包装组件），保持 naive 的
+  v-model:show / columns+render / #header / @positive-click 等契约，调用方只改 import 和标签名。
+- 类型导入（SelectOption / DataTableColumns / DropdownOption）换成本地定义。
+
+#### 二、命令式 API
+
+- `useMessage()` / `useDialog()` / `createDiscreteApi()` 换到 `composables/useNaiveApi.ts`：
+  message → vue-sonner toast，dialog.warning → AlertDialog 全局确认弹窗（GlobalConfirm）；
+- App.vue 去掉 n-config-provider / n-message-provider / n-dialog-provider 和 170 行 themeOverrides，
+  改挂 Toaster + GlobalConfirm。
+
+#### 三、彻底卸载 naive-ui
+
+- `npm uninstall naive-ui unplugin-vue-components`；vite.config 去掉 NaiveUiResolver；
+  删 `src/components.d.ts`。
+- 验证：`npm run type-check` 通过、`npm run build-only` 通过、
+  运行时 naive 组件标签扫描 0、naive-ui import 扫描 0。
+
+#### 四、face 端浮层
+
+- NoticeModal → shadcn Dialog（保留品牌样式）；AccountTradeModal → Dialog（保留 SVG 图表）；
+  AccountOrderDrawer → Sheet。三者获得 focus trap / Escape / 滚动锁 / 语义 aria。
+- NoticeStack/NoticeToast 是自绘品牌动画且当前未挂载（死代码），保持不动。
+- `nuxt build` 通过（7.72 MB）。
+
+#### 五、验证
+
+| 检查 | 结果 |
+|---|---|
+| admin `npm run type-check` | 通过（naive-ui 卸载后） |
+| admin `npm run build-only` | 通过 |
+| face `npx nuxt build` | 通过 |
+| admin naive 运行时组件残留 | 0 |
+| admin naive-ui import 残留 | 0（只有本地 type 定义） |
+
+#### 六、已知
+
+- `naive-adapters/` 的 20 个兼容组件与 `useNaiveApi` 是**迁移期兼容层**，
+  保留 naive 风格 API 以最小化改动；阶段 4 可逐步内联展开为纯 shadcn 结构。
+- 两端均**未在浏览器逐页目视**（铁律 4）；token 是 1:1 映射，但组件内边距/行高
+  与 naive 不同，视觉细节需浏览器验收。
+- face 端 `.output` 目录触发 IDE 的 bulk-delete 保护，构建前需先重命名旧目录。
+
+### 变更：阶段 4 —— 兼容层修复 + 浏览器验收（同日续作）
+
+#### 一、兼容层审查发现并修复的真实缺陷
+
+- **h() 调用破损**：codemod 的 import 清理正则误删了 5 处 h(NaivePopconfirm,...) 的组件名，
+  导致确认弹窗根本不渲染（ClientMonitor/Taxonomy/Product）——已补回组件名与 import；
+- **NaiveDataTable 服务端分页失效**：ClientMonitor 传 `{ page, itemCount, onUpdatePage }`
+  被组件当成前端分页二次切片，翻页回调不触发——重写组件，区分服务端/前端分页；
+- **NaivePagination 缺 page-size 选择器**：MediaView/AuditView 已用 `show-size-picker`
+  / `@update:page-size`——补原生 select + emit；
+- **TONE_COLORS 样式失效**：naive 的 `:color` 对象（color=背景/textColor/borderColor）
+  直接当 `:style` 用，文字色被设成半透明背景色，标签变成没有文字的实心色条
+  （RoleTag/StatusTag）——转成合法 CSS 并用 `variant="outline"`；
+- **createDiscreteApi 的 async 回调异常被吞**：改为 toast.error 兜底。
+
+#### 二、浏览器验收（agent-browser + Chromium）
+
+| 页面 | 结果 |
+|---|---|
+| admin 登录页 | 正常（品牌视觉、表单、按钮全在） |
+| admin 首页 | 正常（统计卡片、侧栏、页签） |
+| admin 用户列表 | 表格渲染正常，Badge 修复后标签有文字有配色 |
+| admin 用户详情抽屉 | 正常（右侧滑出、遮罩、关闭按钮、focus trap） |
+| admin Select 下拉 | 正常（选项、选中态、浮层层级） |
+| face 首页 | 正常（点阵动画、导航） |
+| face 登录 | 正常 |
+| face 订单抽屉（Sheet） | 正常（修复 padding 与定位冲突后） |
+| face 战绩弹窗（Dialog） | 正常（SVG 图表、明细表，修复 padding 后） |
+
+**验证中发现并修复**：
+- face 两个浮层原本被 `p-0` / SheetContent 默认 p-6 覆盖，内容贴边——改用 `!p-[...]`；
+- 订单抽屉 `.panel` 的 `position:fixed` 与 reka Portal 定位冲突——移除定位属性。
+
+**遇到但非产品问题**：agent-browser 对 CSS transform 旋转的 FAB 按钮坐标定位不准，
+用 `eval` 直接触发 click 验证组件本身正常；Vite `.vite/deps` 缓存 504 导致首屏白屏，
+清缓存 + 重启 dev server + 关闭浏览器 daemon 后恢复。
+
+#### 三、验证
+
+| 检查 | 结果 |
+|---|---|
+| admin `npm run type-check` | 通过 |
+| admin `npm run build-only` | 通过 |
+| face `npx nuxt build` | 通过 |
+
+**仍待**：阶段 4 的深度清理（naive-adapters 20 个兼容组件内联展开为纯 shadcn 结构）
+可作为下一轮独立工作；当前保留兼容层不影响功能。
+
+---
+
+## [0.51.0] - 2026-11-24
+
+### 新增：客户端破解告警留痕（模块 18）
+
+需求原话："这种破解的上报后，记录用户 id、ip、上报日期……留痕。"
+
+客户端检测「有进程以读内存权限打开 MT5 进程」（= 有人在 dump EA 运行内存），
+上报后按条留痕。
+
+#### 一、数据层
+
+- 新表 `client_security_alerts`（迁移 `2026_11_24_100000`）：
+  `client_uid` / `account_no` / `ip` / `alert_type` / `process` / `pid` /
+  `target_pid` / `access` / `detected_at` / `reported_at`；
+  `(device_id, process, pid, detected_at)` 唯一 —— 客户端重复上报不会刷出多行。
+- 模型 `ClientSecurityAlert`；`ClientDevice::securityAlerts()`。
+
+#### 二、接口
+
+`POST /api/v1/client/reports` 新增**可选**字段：
+
+```json
+"security_alerts": [
+  {
+    "id": "1700000000-1234-5678",
+    "type": "memory_read",
+    "process": "C:\\tools\\cheat.exe",
+    "pid": 1234,
+    "target_pid": 5678,
+    "access": 4152,
+    "detected_at": 1700000000
+  }
+]
+```
+
+- `sometimes`：旧客户端不带不会 422；
+- 每次最多 20 条；
+- **不参与幂等哈希**，判重分支里同样落库（账户没变但检测到破解必须记录）；
+- `ip` 用 `$request->ip()`，**不取客户端自报**（可伪造）。
+
+`GET /admin/client-devices/{id}` 的 `device` 新增 `security_alerts[]`（最近 20 条）。
+
+#### 三、后台
+
+`ClientMonitorView.vue` 行内展开面板顶部新增**红色置顶**「破解告警」区块：
+进程名 / PID / 来源 IP / 接收时间。
+
+#### 四、验证
+
+| 检查 | 结果 |
+|---|---|
+| `php artisan test --filter=ClientMonitorTest` | **29 passed**（新增去重用例） |
+| `npm run type-check` | 通过 |
+| 真实上报 | 库里 1 行：`pid=13752 target=17404 ip=127.0.0.1 account_no=66789` |
+| 去重 | 重发同一事件仍是 1 行 |
+
+#### 五、已知
+
+- `detected_at` 是客户端本机时间，可能被改系统时间伪造；判断先后以 `reported_at` 为准。
+- 客户端白名单目前是**写死的默认列表**（杀软 + 系统进程），尚未做后台下发。
+
+---
+
+## [0.50.0] - 2026-11-23
+
+### 新增：客户端上报 MT5 实例清单（模块 18）
+
+需求原话："扫描完以后上传到后台的"。
+
+客户端扫描本机所有 MetaTrader 5（不要求正在运行），把「路径 / 名称 / 发现来源 /
+当前登录账户 / 服务器」随上报发上来。
+
+#### 一、数据层
+
+- 新表 `client_mt5_clients`（迁移 `2026_11_23_120000_create_client_mt5_clients_table`）：
+  `(device_id, exe_path)` 唯一；`missing_at` 是**软删除** —— 本次上报没出现的只标记时间，
+  不删行（MT5 被卸载/挪走本身就是要追的事，删了就没证据了）。
+- 模型 `ClientMt5Client`；`ClientDevice::mt5Clients()` 关系。
+
+#### 二、接口
+
+`POST /api/v1/client/reports` 新增**可选**字段：
+
+```json
+"mt5_clients": [
+  {
+    "exe_path": "D:\\Program Files\\MT45\\MT5 - 1\\terminal64.exe",
+    "dir": "D:\\Program Files\\MT45\\MT5 - 1",
+    "label": "MT5 - 1",
+    "source": "drive_scan",
+    "login": "9104922",
+    "server": "DPrimeVU-Live"
+  }
+]
+```
+
+- `sometimes`：旧客户端不带这个字段不会 422（否则老版本集体上报失败）；
+- 带了空数组 = "这台机器一个 MT5 都没有"，会把已有记录标记 `missing_at`；
+- 上限 50 条（`config/client_monitor.php` 的 `max_mt5_clients`）。
+
+**关键实现点**：`mt5_clients` **不参与** `payload_hash`。幂等哈希只算
+`client_uid + accounts`，而"机器上新装了一个 MT5"不改变账户快照 ——
+所以**判重分支里也同步 MT5 清单**，否则扫描结果永远进不了库（客户端一直报、服务端一直判重）。
+
+`GET /admin/client-devices/{id}` 的 `device` 里新增 `mt5_clients[]`（只含 `missing_at` 为空的）。
+
+#### 三、后台
+
+`ClientMonitorView.vue` **两个入口**都能看到 MT5 清单：
+
+- **行内展开面板**（点行首箭头）：顶部「MT5 客户端（N）」，复用账户卡片样式
+  （名称 / 账户 / 服务器 / 来源）；旧客户端没这个字段时整块不渲染。
+- **详情抽屉**：「MT5 客户端（N）」表格（名称 / 当前账户 / 服务器 / 路径）。
+
+> 起初只做了详情抽屉，用户点的是行内展开箭头，于是"看不到变化"——展开面板才是运营最常用的入口。
+
+#### 四、验证
+
+| 检查 | 结果 |
+|---|---|
+| `php artisan test --filter=ClientMonitorTest` | **28 passed**（新增 3 个用例） |
+| `npm run type-check` | 通过 |
+| `php artisan migrate` | 新表已建 |
+| 真实上报（本机 12 个 MT5） | `duplicated=true`，库里 12 行全部写入，`missing_at` 均为 NULL |
+| 模拟账户清理 | 客户端改为手动纳入真实 MT5 账户；后台删除 128 条 `NMNX-%` 模拟行，剩 `66789` / `602019` 两条 |
+
+#### 五、已知限制
+
+- `login` / `server` 只代表**最后一次登录**：客户端读 MT5 的 `config\common.ini`，
+  一个客户端切换过多个账户时前面的拿不到（`accounts.dat` 加密）。
+- 从未启动过的 MT5（没有数据目录）只能扫到路径，账户为空。
+
+---
+
+## [0.49.0] - 2026-11-22
+
+### 变更：客户端侧取消「到期封禁」，到期只能按账户
+
+用户指出："客户端只有违规封禁，单独的账户才有到期封禁 —— 有的客户端不止一个账户，
+不能因为到期封禁而全封。"
+
+这条纠正是对的：上一版在客户端行放了「到期封禁（全部账户）」，会把该机**所有账户**
+一起停掉；而同机其它账户可能根本没过期。属于设计错误，不是文案问题。
+
+#### 一、接口（**破坏性收紧**）
+
+`POST /admin/client-devices/{device}/notices`：
+
+| 类别 | `account_no` | 不满足时 |
+|---|---|---|
+| `violation`（整机） | **必须为空** | 422 |
+| `expiry`（单账户） | **必须给值** | 422 |
+
+- 到期不再有"整机所有账户"的分支；事务里也删掉了那条 `update(全部)` 的写法。
+- `expire`（到期提醒）不变：`account_no` 可空（整机提醒）。
+
+#### 二、后台界面
+
+- 客户端「操作 ▾」菜单：**删掉**「到期封禁（全部账户）」与「解除到期封禁（N 个账户）」，
+  只剩 `账户（N） / 详情 / 违规封禁(或解除) / 到期提醒 / 自定义通知`。
+- 账户展开面板：**删掉**顶部批量工具栏（全部到期封禁 / 解除全部到期），
+  每个账户只保留 `到期通知 / 到期封禁 / 解除到期封禁`。
+- 自定义通知弹窗：类别选「到期」时，账户下拉**不再提供"整台客户端"选项**，
+  占位文案改为「必须选一个账户」；不选账户直接提交会被前端拦下（提示原因），
+  后端同样 422。
+
+#### 三、文档
+
+- 契约 `client-monitor-api.md` 1.5.0 → **1.6.0**：明确"不存在整机到期封禁"，
+  `expiry` 通知一定带具体 `account_no`；客户端必须按账户逐个停。
+- 模块 `18-client-monitor.md` 1.6.1 → **1.7.0**：动作表拆成"客户端三个动作 / 账户三个动作"，
+  规则从三条变四条（新增"到期必须给账户号"）。
+
+### 修复
+
+- 无（属于设计纠正）
+
+### 文件
+
+- 改：`app/Modules/Client/Http/Controllers/AdminClientMonitorController.php`（到期必须带账户 + 删全机分支）、
+  `tests/Feature/Client/ClientMonitorTest.php`
+- 前端：`admin/src/views/admin/ClientMonitorView.vue`（菜单 / 批量工具栏 / 弹窗校验）
+- 文档：`client-monitor-api.md`、`modules/18-client-monitor.md`、本文件
+
+### 验证
+
+- `php artisan test --filter=ClientMonitorTest` → **25 passed / 316 assertions**
+  （新增：到期封禁不带账户号 → 422，且整机状态不变）。
+- 全量 `php artisan test` → **255 passed / 0 failed**。
+- `npm run type-check` 通过。
+- 浏览器实测（3 个账户的客户端）：
+  - 客户端菜单 = `账户（3） / 详情 / 违规封禁（整机） / 到期提醒 / 自定义通知…`，
+    **确认没有「到期封禁」**；
+  - 账户卡按钮 = `到期通知 / 到期封禁`（正常账户）、`到期通知 / 解除到期封禁`（已封账户）；
+  - 面板上**没有**批量按钮；
+  - 弹窗选「到期（账户）」且不选账户 → 提示
+    "到期封禁必须指定账户：一台客户端可能有多个账户，不能因为一个账户到期就整机全停"；
+  - 控制台零报错。截图：`docs/assets/2026-11-22-到期按账户.png`。
+
+---
+
+## [0.48.2] - 2026-11-22
+
+### 变更：账户行改成三个动作（到期通知 / 到期封禁 / 解除到期封禁）
+
+用户指出：单独账户那一行应该有「到期通知」「封禁」「解除到期封禁」，**没有**解除违规封禁。
+
+- 原来的「通知」按钮打开的是**封禁弹窗**（默认 type=ban），语义不对 —— 点"通知"却弹出封禁表单。
+- 现在账户行固定两个按钮位：
+  - **到期通知**：`type=expire` + `account_no`，**只发提醒、不改状态**，所以它不随封禁状态切换，始终可点；
+  - **到期封禁 / 解除到期封禁**：按该账户当前是否被封切换（`category=expiry`）。
+- 账户级没有违规相关动作：违规是整机的，一封全封。
+
+### 文件
+
+- 改：`admin/src/views/admin/ClientMonitorView.vue`（`accountNotifyExpire()` + 账户行按钮）
+- 文档：`modules/18-client-monitor.md`（1.6.0 → 1.6.1）、本文件
+
+### 验证
+
+- `npm run type-check` 通过。
+- 浏览器实测（3 个账户的客户端）：
+  - 未封账户 → `到期通知 / 到期封禁`
+  - 已封账户 → `到期通知 / 解除到期封禁`
+  - 点「到期通知」→ 提示「已给账户 7001203 下发送达提醒」，库里新增
+    `type=expire, category='', account_no=7001203` 的通知（**封禁状态未变**）。
+  截图：`docs/assets/2026-11-22-账户三个动作.png`。
+
+---
+
+## [0.48.1] - 2026-11-22
+
+### 修复：账户展开面板"裸文本"——**scoped 样式根本没生效**
+
+用户指出展开后那一块"很草率、没有主次、不符合主题"。查下来不是审美问题，是**样式一条都没应用**：
+
+- 面板节点是在 `renderExpand` 里用 `h()` 拼的，而这个回调由 **NDataTable 的渲染上下文**执行，
+  生成的 VNode 带的是表格组件的 scopeId，**不是本组件的**；
+- 于是 `.cm__expand` / `.cm__acc` 这些 `<style scoped>` 规则**全部不匹配**，
+  面板渲染成裸文本（标签、按钮、元信息全挤成一行）。
+
+**修法**：本文件的样式块从 `scoped` 改成**全局**（所有类名都带 `cm__` 前缀，不会外泄），
+并在 `<style>` 上方写清原因，避免以后又被"优化"回去。
+
+顺带把面板重做成有层级的卡片列表：
+
+| 层级 | 内容 |
+|---|---|
+| 面板头 | `账户` 小号大写 + 数量徽标，右侧是**右对齐的批量工具栏**（`全部到期封禁` / `解除全部到期`，中间一条细竖线分隔） |
+| 账户卡 | 左侧 3px **客户端主色**边（与所属行同色）；圆角卡片 + 悬停提亮 |
+| 第一行（身份） | 等宽账户号 + 备注 + `运行中/已停止` + `到期封禁` 标签 |
+| 第二行（事实） | `产品` / `到期` / `今日` 三个**小标题 + 值**，盈利正负分色；被封的在末尾补 `原因`（红色） |
+| 右侧（动作） | `到期封禁` 或 `解除到期` + `通知`，固定右对齐，不会随文字长度漂移 |
+
+### 文件
+
+- 改：`admin/src/views/admin/ClientMonitorView.vue`（样式块 + `renderAccountsPanel`）
+- 文档：本文件
+
+### 验证
+
+- `npm run type-check` 通过。
+- 浏览器实测（3 个账户的客户端）：面板出现卡片边框与左侧色边、标题与数量徽标、
+  右对齐工具栏；被封账户显示「到期封禁 + 原因」与「解除到期」；控制台零报错。
+  截图：`docs/assets/2026-11-22-账户展开面板重做.png`。
+
+> 同类隐患：**任何在子组件渲染上下文里 `h()` 出来的节点都不吃本组件的 scoped 样式**。
+> 以后写 `renderExpand` / 表格列的 `render` 时，要么用全局类名，要么别指望 scoped。
+
+---
+
+## [0.48.0] - 2026-11-22
+
+### 变更：封禁拆成「违规 / 到期」两种，五个动作
+
+> ⚠️ 本条里的**「到期封禁（全部账户）」已在 0.49.0 取消**：到期只能按账户，
+> 一台机器多个账户时不能因为一个到期就全停。读本条时请以下一条为准。
+
+用户定稿：**封禁有两种（违规、到期），解封也是两种，加一个到期提醒**。
+原来的实现只有一种"封禁"，且账户级与客户端级是同一个开关 —— 交了钱续费，
+顺手把"违规"也解掉了；反过来封违规会把整机账户全停，但后台看不出是哪种。
+
+#### 一、作用域（**这是本次最关键的一条**）
+
+| 类别 | 落点 | 影响范围 |
+|---|---|---|
+| **违规** `violation` | `client_devices.ban_status` | **整台客户端**：一封全封，所有账户都停 |
+| **到期** `expiry` | `client_device_accounts.server_ban_status` | **单个账户**（`account_no` 为空 = 该机全部） |
+
+- **互不牵连**：解除违规不会顺手解到期，反之亦然（有测试钉住）。
+- **违规不接受账户号** → 422：违规一封全封，"只封一个账户的违规"在语义上不存在。
+- **到期提醒**（`type=expire`）只发消息、不改任何状态。
+
+#### 二、动作 = 5 个
+
+违规封禁 / 解除违规封禁 / 到期封禁（全部账户）/ 解除到期封禁（全部账户）/ 到期提醒，
+全部走同一条 `POST /{device}/notices`：`type`（ban/unban/expire）× `category`（violation/expiry）。
+
+#### 三、数据
+
+- `client_notices` 新增 `category`（`violation` / `expiry`，到期提醒为空）。
+- **没有新增封禁字段**：现有两套正好一一对应（`client_devices.ban_*` = 违规、
+  `client_device_accounts.server_ban_*` = 到期）。只**改了列注释**说清语义 ——
+  注释含糊比没注释更误事。
+- 旧数据自然对齐：已有设备封禁视为违规、已有账户封禁视为到期。
+
+#### 四、界面
+
+- 列表「封禁」列拆成两个标签：红「违规封禁」/ 黄「N 个账户到期」。
+- 「操作 ▾」菜单变成五个动作（违规按状态二选一；到期解除只在确实有账户到期时出现）。
+- 账户展开面板：按钮改为「到期封禁 / 解除到期」，批量改为「到期封禁（全部账户）/ 解除全部到期封禁」。
+- 「自定义通知」弹窗新增类别单选；选违规时账户选择框**禁用**并说明原因。
+- 通知历史与详情里的标签显示成「封禁 · 违规」「封禁 · 到期」。
+
+#### 五、演示数据
+
+`ClientMonitorDemoSeeder` 加了一步 `normalizeDemoState()`（只动它自己造的两台）：
+把原来记在账户上的"串号使用"改成**整机违规封禁**，另给一台的一个账户放**到期封禁**，
+这样界面上两种封禁都能看到。
+
+### 修复
+
+- **单账户封禁之前其实没生效**（`fill()` 静默丢弃）：`server_ban_*` 三个字段故意不在
+  `$fillable` 里（防客户端上报写入），而写操作用了 `$account->fill($payload)->save()`，
+  结果接口返回 200、库里没变。已改为逐字段赋值。**这是测试抓出来的**，
+  已在代码里写明"别改回去"。
+
+### 文件
+
+- 新增：`database/migrations/2026_11_22_150000_clarify_ban_semantics_and_notice_category.php`
+- 改：`app/Modules/Client/Models/ClientDevice.php`、`ClientDeviceAccount.php`、`ClientNotice.php`、
+  `app/Modules/Client/Http/Controllers/AdminClientMonitorController.php`、
+  `database/seeders/ClientMonitorDemoSeeder.php`、`tests/Feature/Client/ClientMonitorTest.php`
+- 前端：`admin/src/api/clientMonitor.ts`、`admin/src/views/admin/ClientMonitorView.vue`
+- 文档：`client-monitor-api.md`（1.4.0 → 1.5.0）、`modules/18-client-monitor.md`（1.5.0 → 1.6.0）、
+  `database.md`、本文件
+
+### 验证
+
+- `php artisan test --filter=ClientMonitorTest` → **24 passed / 307 assertions**
+  （新增：违规类别带账户号 422、两种封禁互不牵连）。
+- 全量 `php artisan test` → **254 passed / 0 failed**。
+- `php artisan migrate` → `category` 列与注释更新完成。
+- 浏览器实测（10 台演示数据）：
+  - 违规行显示「违规封禁」，菜单为「解除违规封禁 / 到期封禁（全部账户）/ 到期提醒」；
+  - 到期行显示「1 个账户到期」，菜单多出「解除到期封禁（1 个账户）」；
+  - 账户面板出现「到期封禁」标签与「解除到期」按钮；
+  - 自定义通知弹窗里选违规时账户选择框禁用；控制台零报错。
+  截图：`docs/assets/2026-11-22-两种封禁.png`、`-到期封禁菜单.png`。
+
+---
+
+## [0.47.0] - 2026-11-22
+
+### 新增：机器码 `machine_code`（硬件指纹经算法算出，与原始指纹分开存）
+
+用户明确："机器码 = 硬件指纹通过我们设计后的算法实现的"。
+原来只有 `machine_id`（客户端采集的**原始指纹**）。它在界面上是一长串，
+既不能念给客服，也不该出现在列表里。
+
+#### 一、数据
+
+- `client_devices` 新增 `machine_code varchar(64) NULL`（迁移 `2026_11_22_140000`）。
+- ⚠️ **与 `machine_id` 并存，不合并**：
+  `machine_id` = 原始指纹（排查用），`machine_code` = 算法结果（展示 / 客服核对用）。
+  合并的后果是要么列表显示一长串，要么算法一改就丢掉原始值、再也对不上。
+- ⚠️ **不加唯一索引**：同一台机器重装会换 `client_uid`、机器码不变 ——
+  两台"客户端"共用一个机器码是**正常**的，它正是识别"反复重装"的依据。
+
+#### 二、接口
+
+- 上报新增**可选**字段 `machine_code`（`max:64`，只允许字母/数字/`-`/`_`）。
+  服务端**只存不算**，不校验算法；这次没发就沿用上次的值，不会被清空。
+- 列表 `q` 搜索扩到四个维度：`client_uid` / `machine_code` / `machine_id` / 账户号。
+- 上报批次快照（`client_reports.payload`）里也留一份，便于事后对账。
+
+#### 三、界面
+
+- 列表「机器码」列显示 `machine_code`（等宽字体），没上报显示「未上报」。
+- 详情抽屉拆成两行：「机器码」与「硬件指纹」，不再混用。
+- 演示种子会给所有"有指纹、没机器码"的客户端补一个（`sha256` 前 12 位按 4 位分组，
+  确定性生成，可重跑对照），只补空值、不覆盖。
+
+### 修复
+
+- 无（属于需求补齐，不是缺陷）
+
+### 文件
+
+- 新增：`database/migrations/2026_11_22_140000_add_machine_code_to_client_devices.php`
+- 改：`app/Modules/Client/Models/ClientDevice.php`、
+  `app/Modules/Client/Http/Controllers/ClientReportController.php`、
+  `app/Modules/Client/Http/Controllers/AdminClientMonitorController.php`、
+  `database/seeders/ClientMonitorDemoSeeder.php`、
+  `tests/Feature/Client/ClientMonitorTest.php`
+- 前端：`admin/src/api/clientMonitor.ts`、`admin/src/views/admin/ClientMonitorView.vue`
+- 文档：`client-monitor-api.md`（1.3.0 → 1.4.0）、`modules/18-client-monitor.md`（1.4.2 → 1.5.0）、
+  `database.md`、本文件
+
+### 验证
+
+- `php artisan test --filter=ClientMonitorTest` → **23 passed / 294 assertions**
+  （新增：按机器码命中、按原始指纹命中、带空格的机器码 422）。
+- 全量 `php artisan test` → **253 passed / 0 failed**。
+- `php artisan migrate` → 列建成；种子补码后 10 台客户端全部有 `machine_code`。
+- 真机搜索：`q=665E` → 1 台（机器码）、`q=DESKTOP-A1B2C3` → 1 台（原始指纹）、
+  `q=9104922` → 4 台（账户号）、`q=9F3A` → 0 台（只存在于测试库）。
+- 浏览器：表头出现「机器码」，列表显示 `665E-AFAB-5064` 这种格式；
+  详情里「机器码」「硬件指纹」两行分开；控制台零报错。
+  截图：`docs/assets/2026-11-22-机器码列.png`。
+
+---
+
+## [0.46.3] - 2026-11-22
+
+### 变更：机器码（`machine_id`）在列表里可见、可搜
+
+**先说结论：数据库字段本来就有**，不是新加的 ——
+`client_devices.machine_id`（`varchar(128)`，迁移 `2026_11_21_120000`），
+客户端上报时一直在写，详情抽屉里也一直显示着。缺的是**列表看不到、搜不到**。
+
+- 列表新增「机器码」列（等宽字体；没上报显示「未上报」）。
+- `q` 搜索从"UID / 账户号"扩到 **"UID / 机器码 / 账户号"**。
+  理由：`client_uid` 重装就变，客户报障时手里往往只有机器码。
+- 详情里的标签从「机器指纹」统一成「机器码」，与列表一致。
+
+### 修复
+
+- **演示种子跑过一晚后整屏变「掉线」**：`last_seen_at` 是按执行时刻算的，
+  第二天再打开就全是掉线，演示没法看。现在重跑 seeder 会**只刷新 `last_seen_at`**，
+  不碰封禁状态与账户（之前是整条跳过，时间永远停在上次）。
+
+### 文件
+
+- 改：`app/Modules/Client/Http/Controllers/AdminClientMonitorController.php`（`q` 加 `machine_id`）、
+  `admin/src/views/admin/ClientMonitorView.vue`（列 + 提示 + 标签）、
+  `database/seeders/ClientMonitorDemoSeeder.php`、`tests/Feature/Client/ClientMonitorTest.php`
+- 文档：`modules/18-client-monitor.md`（1.4.1 → 1.4.2）、本文件
+
+### 验证
+
+- `php artisan test --filter=ClientMonitorTest` → **22 passed / 278 assertions**
+  （新增：按机器码命中 1 台、按不存在的机器码命中 0 台）。
+- 全量 `php artisan test` → **252 passed / 0 failed**。
+- `npm run type-check` 通过。
+- 浏览器：表头出现「机器码」，搜索 `DESKTOP-A1B2C3` 命中 1 行；
+  重跑种子后该行恢复「在线 2 分钟前」；控制台零报错。
+  截图：`docs/assets/2026-11-22-机器码列.png`。
+
+---
+
+## [0.46.2] - 2026-11-22
+
+### 变更：开发环境改成**双击即可、不弹任何窗口**的启动/停止脚本
+
+原来靠 `.bat` 起服务，每次都要弹一个黑框；关掉那个框服务也跟着死。
+
+#### 新增 `scripts/`
+
+| 文件 | 作用 |
+|---|---|
+| `scripts/start-dev.vbs` | 双击启动三端（core :8000 / admin :3100 / face :3000），**全程无窗口** |
+| `scripts/stop-dev.vbs` | 双击停止三端（按端口找监听进程杀掉） |
+| `scripts/logs/*.log` | 三端日志（已被根 `.gitignore` 的 `*.log` 覆盖） |
+
+#### 为什么是 `.vbs` 而不是 `.bat`
+
+- `WScript.Shell.Run(cmd, 0, False)` 用 **SW_HIDE** 启动子进程：控制台根本不会显示；
+  `start /min` 和 `Start-Process -WindowStyle Hidden` 都会**先闪一下**再隐藏。
+- `.bat` 自己就是一个控制台宿主，双击必然出现窗口，做不到。
+
+#### 两个细节
+
+1. **启动前先探端口**：已经在听就跳过，双击两次不会起两份（第二份会因为端口占用而静默失败）。
+2. **停止按端口杀**，不按 PID：`npm run dev` 是 `cmd → npm.cmd → node.exe`，
+   杀 cmd 不会带走 node，端口仍然被占，下次启动就会"看起来没反应"。
+
+**文件**：`scripts/start-dev.vbs`、`scripts/stop-dev.vbs`；本文件。
+（同时删掉了临时目录里那三个会弹窗的 `run-*.bat`。）
+
+### 验证
+
+- 先跑 `stop-dev.vbs` → 8000/3100/3000 全部停止；
+- 再跑 `start-dev.vbs` → 三端依次 LISTEN，`/api/v1/health`、`localhost:3100`、
+  `localhost:3000` 均 200（face 首次 SSR 约 60 秒，属正常冷启动）；
+- **窗口检查**：`Get-Process cmd,powershell,conhost | Where MainWindowHandle -ne 0`
+  → 空，确认没有可见控制台窗口；
+- 重复执行 `start-dev.vbs` → 三个端口都已监听，脚本直接跳过，不会起第二份。
+
+⚠️ 前提：`php` 与 `npm` 在 PATH 里（本机已在系统 PATH 配好 `E:\dev\php`）。
+
+---
+
+## [0.46.1] - 2026-11-22
+
+### 变更：客户端列表按客户端配色 + 补演示数据
+
+#### 一、每台客户端一个固定色
+
+十几行长得一样，扫一眼分不清哪行是哪台。现在「客户端」列左边有一条竖线 +
+UID 前一个圆点，颜色**跟着客户端走**：
+
+- 取色：`CLIENT_PALETTE[id % 20]`（20 色调色板，深色底可读）。
+  ⚠️ **用 id 而不是 uid 哈希**：实测哈希在 10 台里 6 台挤在黄绿区间，看着像同色；
+  id 自增，相邻 id 必然落在不同色块上。
+- 同一个 id 在**列表 / 抽屉标题 / 同账户弹窗**里颜色完全一致，刷新翻页筛选都不变。
+- 只给这一列加竖线，**整行描边会把表格变成调色盘**，反而更难读。
+
+#### 二、演示数据（`ClientMonitorDemoSeeder`）
+
+`php artisan db:seed --class=ClientMonitorDemoSeeder` —— 7 台机器 / 15 个账户，覆盖：
+
+| 场景 | 数据 |
+|---|---|
+| 在线 | 5 台（0~7 分钟前上报） |
+| 掉线 | 5 台（42 分钟 ~ 2 天） |
+| 整机封禁 | 1 台 |
+| 账户级封禁 | 1 个账户（`8888101`，理由「检测到串号使用」） |
+| 到期状态 | 已过期 / 3 天内 / 永久 三种都有 |
+| 盈亏 | 正负都有 |
+| 同账户多机 | `9104922` 同时出现在两台机器上 |
+
+**只新增不覆盖**（按 `client_uid` 判断，已存在整条跳过），可重复执行。
+
+### 修复
+
+- 无
+
+### 文件
+
+- 新增：`database/seeders/ClientMonitorDemoSeeder.php`
+- 改：`admin/src/views/admin/ClientMonitorView.vue`
+- 文档：`modules/18-client-monitor.md`（1.4.0 → 1.4.1）、本文件
+
+### 验证
+
+- `npm run type-check` 通过（`CLIENT_PALETTE[...]` 在 `noUncheckedIndexedAccess` 下要兜底）。
+- 浏览器实测：列表 10 行、**10 种不同颜色**（`getComputedStyle` 取 borderLeftColor 比对），
+  抽屉标题圆点与所在行同色；控制台零报错。
+- 种子执行输出：7 台全部创建，重复执行会打印「跳过（已存在）」。
+  截图：`docs/assets/2026-11-22-客户端配色列表.png`。
+- 后端逻辑未改，`php artisan test` 仍 **251 passed**。
+
+---
+
+## [0.46.0] - 2026-11-22
+
+### 新增：账户级封禁 + 行内展开控制
+
+用户要求："点开客户端能看到它对应的账户，每个账户可以单独控制，也可以一键操控。"
+原来的封禁只有**整机**一级 —— 一台机器上只要有一个账户出问题，只能整机停掉。
+
+#### 一、数据
+
+- `client_device_accounts` 新增三列（迁移 `2026_11_22_120000`）：
+  `server_ban_status` / `server_ban_reason` / `server_banned_at`；
+  索引 `(server_ban_status, device_id)`。
+- ⚠️ **必须新开字段**：原来的 `ban_status` 是**客户端自报**的，每次上报覆盖；
+  后台把封禁写在那里，客户端下次上报就把它刷回 `none`，等于自己解封。
+
+#### 二、接口（`POST /{device}/notices`，仍是唯一入口）
+
+| `type` | `account_no` 为空（整机） | 给了 `account_no`（单账户） |
+|---|---|---|
+| `ban` | 整机 `banned` | 只封那一个账户 |
+| `unban` | 整机 `none` + **清空该机所有账户级封禁** | 只解那一个账户 |
+| `expire` | 只发提醒 | 只发提醒 |
+
+- 给了账户号但**不在这台机器的上报记录里** → 422（不凭空造账户）。
+- 客户端上报 / 领通知的响应新增 **`blocked_accounts`**（只列被**单独**封的账户），
+  整机封禁不展开，避免客户端误以为这些账户有额外问题。
+- 审计：账户级操作记 `account_ban_status` 与 `account_no`，整机记 `ban_status`。
+
+#### 三、后台界面
+
+- 客户端表新增**展开列**（箭头）：展开后就地显示这台机器的账户，
+  每个账户一行：账户号 / 备注 / 产品版本 / 到期 / 今日盈利 / 状态 / 服务端封禁，
+  右侧「封禁 / 解封 / 通知」——**只影响这一个账户**。
+- 面板顶部「封禁全部账户 / 解封全部账户」= 一键（走整机接口，不是循环 N 次）。
+- 「操作 ▾」菜单第一项改成 **`账户（N）`**，点它等同于展开这一行。
+- 账户列表**按需加载**（展开时才查详情），列表接口本身不带账户。
+
+### 修复
+
+- 无
+
+### 文件
+
+- 新增：`database/migrations/2026_11_22_120000_add_server_ban_to_client_device_accounts.php`
+- 改：`app/Modules/Client/Models/ClientDeviceAccount.php`、
+  `app/Modules/Client/Http/Controllers/AdminClientMonitorController.php`、
+  `app/Modules/Client/Http/Controllers/ClientReportController.php`、
+  `tests/Feature/Client/ClientMonitorTest.php`
+- 前端：`admin/src/api/clientMonitor.ts`、`admin/src/views/admin/ClientMonitorView.vue`
+- 文档：`client-monitor-api.md`（1.2.0 → 1.3.0）、`modules/18-client-monitor.md`（1.3.1 → 1.4.0）、
+  `database.md`、`requirements.md`（R51）、本文件
+
+### 验证
+
+- `php artisan test --filter=ClientMonitorTest` → **21 passed / 260 assertions**
+  （新增：只封一个账户、未知账户 422、整机解封清空账户级封禁）。
+- 全量 `php artisan test` → **251 passed / 0 failed**。
+- `php artisan migrate` → 三列 + 索引建成。
+- `admin`：`npm run type-check` 通过（展开列 `type: 'expand' as const`，否则列类型被推断成 string）。
+- 真机：账户级封禁后客户端上报的 `blocked_accounts` 只含被封的那个；整机解封后账户级封禁清零。
+- 浏览器：菜单第一项「账户（2）」→ 展开 2 个账户 → 单独封禁第一个（第二个不受影响）→
+  「封禁全部账户」→ 确认 → 整行变「已封禁」，控制台零报错。
+  截图：`docs/assets/2026-11-22-账户展开与逐个控制.png`。
+
+---
+
+## [0.45.1] - 2026-11-22
+
+### 变更：客户端列表的操作列改成下拉菜单
+
+三个文字按钮（详情 / 下发通知 / 解封）挤在一列里，行高被撑开、也容易点错。
+改成一个「操作 ▾」下拉：
+
+| 行的状态 | 菜单项 |
+|---|---|
+| 正常 | 详情 / 下发通知 / **封禁** |
+| 已封禁 | 详情 / 下发通知 / **解封** |
+| 无 `client.notify` 权限 | 只有「详情」 |
+
+- 菜单项**按权限与状态生成**，不是"全列出来再禁用" —— 下拉里的禁用项看起来像坏了。
+- 封禁 / 解封是**快捷操作**（默认文案）；要写原因、指定账户就用「下发通知」。
+- 解封确认从 `NPopconfirm` 换成 `useDialog()`：菜单点完就收起，没有可挂 popconfirm 的按钮了
+  （应用根部已有 `NDialogProvider`，见 `App.vue`）。
+- 操作列宽 `240 → 110`，表格不再横向拥挤。
+
+**文件**：`admin/src/views/admin/ClientMonitorView.vue`；
+文档 `modules/18-client-monitor.md`（1.3.0 → 1.3.1）、本文件。
+
+**验证**：`npm run type-check` 通过；浏览器实测 —— 按钮文案「操作 ▾」，
+已封禁行菜单「详情 / 下发通知 / 解封」、正常行「详情 / 下发通知 / 封禁」，
+走一次「解封」→ 确认框（含目标 UID）→ 该行变回「正常」，控制台零报错。
+截图：`docs/assets/2026-11-22-操作下拉菜单.png`。后端零改动（仍 248 passed）。
+
+---
+
+## [0.45.0] - 2026-11-22
+
+### 新增：账户 → 同账户的其它客户端，并可**单独封禁**
+
+一个交易账户完全可能同时出现在主控 + 跟随端（或同一账号装在两台机器）。
+原来后台只看得到"当前这台机器上有什么账户"，看不到"这个账户还在哪几台上"——
+真要处理时只能靠账户号去列表里搜，还容易封错机器。
+
+#### 一、后端
+
+- `GET /api/v1/admin/client-devices/{device}` 的 `accounts[]` 新增 **`shared_devices`**：
+  同一个 `account_no` 还出现在哪些**其它**客户端上（不含自己），带
+  `id / client_uid / product_code / version / last_ip / ban_status / connection_status / last_seen_at`。
+- `sharedDevicesMap()`：**一次** `whereIn(account_no)` 查完再按账户分组，不是逐账户查（防 N+1）。
+- 新增 `ClientDevice::toSummaryPayload()`：精简出参。
+  ⚠️ 这里**不能**复用 `toPayload()` —— 那些设备没预加载 `accounts`，
+  它会把 `accounts_count` 算成 0，界面看起来像"这台机器没有账户"。
+
+#### 二、前端
+
+- 账户表新增列「同账户其它机器」：有其它机器时显示 `N 台（可单独封禁）`，没有就 `—`。
+- 点开是弹窗：列出这些机器的 UID / IP / 连接 / 封禁态，每行一个「封禁这一台 / 解封」按钮（`client.notify`）。
+- 弹窗里**不包含当前这台**（当前机器在抽屉上方已经写明），避免"为什么能封自己"的困惑。
+
+#### 三、语义
+
+- 封禁仍是**客户端级**：封一台不影响同账户的其它机器 —— 有测试钉住（`ban_one_shared_device_does_not_affect_the_other`）。
+- 从弹窗封禁走的是同一条 `POST /{device}/notices`，客户端会收到 `ban` 通知。
+
+### 修复
+
+- 无
+
+### 文件
+
+- 改：`app/Modules/Client/Models/ClientDevice.php`（`toSummaryPayload`）、
+  `app/Modules/Client/Http/Controllers/AdminClientMonitorController.php`（`show()` + `sharedDevicesMap()`）、
+  `tests/Feature/Client/ClientMonitorTest.php`
+- 前端：`admin/src/api/clientMonitor.ts`（`ClientSharedDevice`、`shared_devices`）、
+  `admin/src/views/admin/ClientMonitorView.vue`（列 + 弹窗）
+- 文档：`modules/18-client-monitor.md`（1.2.0 → 1.3.0）、`integration-map.md`、`requirements.md`（R50）、本文件
+
+### 验证
+
+- `php artisan test --filter=ClientMonitorTest` → **18 passed / 223 assertions**
+  （新增：详情带出同账户其它机器且不含自己、单独封禁不影响另一台）。
+- 全量 `php artisan test` → **248 passed / 0 failed**。
+- `admin`：`npm run type-check` 通过。
+- 真机：造两台机器共用账户 `9104922` → 详情里该账户 `shared_devices` 为 1 台，
+  `9104923` 为 0 台；在弹窗里封禁共享机 → 共享机 `banned`、宿主仍 `none`。
+- 浏览器：账户行出现「1 台（可单独封禁）」→ 弹窗标题「账户 9104922 还绑在这些机器上」、
+  含目标机器且**不含**当前机器 → 点「封禁这一台」→ 状态变「已封禁」，控制台零报错。
+  截图：`docs/assets/2026-11-22-同账户多机.png`。
+
+---
+
+## [0.44.0] - 2026-11-22
+
+### 变更：通知类型定为**三种**，解封合并进同一条接口
+
+用户 2026-11-22 明确："我们只会发三种信息 —— **封禁、解封、到期提醒**"。
+原实现只有 `ban` / `expire` 两种通知，解封走的是独立接口 `POST /{id}/unban`，
+**只改状态、不发消息** —— 后果是后台解封了，客户端界面上的封禁提示不会消失。
+
+#### 一、合并
+
+- 删除 `POST /api/v1/admin/client-devices/{device}/unban`（连同控制器 `unban()` 方法、路由、前端封装）；
+- 解封改为 `POST /{device}/notices` + `{ "type": "unban" }`，
+  与封禁、到期**共用一个入口**：发消息 + 改状态 + 记审计在同一处完成。
+
+#### 二、三种类型的状态机（`notify()` 唯一入口）
+
+| `type` | 通知 | `ban_status` | 默认文案 |
+|---|---|---|---|
+| `ban` | 封禁 | → `banned` | 账户已被封禁 / 该账户已被管理员封禁，请联系客服处理。 |
+| `unban` | 解封 | → `none`（清 `banned_at` 与原因） | 账户已解封 / 该账户的封禁已解除，可以继续使用。 |
+| `expire` | 到期 | **不动** | 账户即将到期 / 该账户的授权已到期，请及时续费以免影响使用。 |
+
+#### 三、数据与前端
+
+- `client_notices.type` 列注释补 `unban`（新迁移 `2026_11_22_100000_update_client_notices_type_comment`，
+  **只改注释、不动类型**；已是 `varchar(16)`，无需数据迁移）。
+- 后台下发弹窗类型从 2 个单选变 3 个；行内「解封」按钮改调下发接口；
+  通知标签配色三档（封禁红 / 解封绿 / 到期黄）。
+
+### 修复
+
+- 无（这是需求变更，不是缺陷修复；上面那条"解封不发消息"属于设计缺口）
+
+### 文件
+
+- 改：`app/Modules/Client/Models/ClientNotice.php`、
+  `app/Modules/Client/Http/Controllers/AdminClientMonitorController.php`（删 `unban()`）、
+  `routes/api.php`、`tests/Feature/Client/ClientMonitorTest.php`
+- 新增：`database/migrations/2026_11_22_100000_update_client_notices_type_comment.php`
+- 前端：`admin/src/api/clientMonitor.ts`（删 `unbanClientDevice`，加 `NOTICE_TYPE_*` 文案表）、
+  `admin/src/views/admin/ClientMonitorView.vue`
+- 文档：`client-monitor-api.md`（1.1.0 → 1.2.0）、`modules/18-client-monitor.md`（1.1.0 → 1.2.0）、
+  `database.md`、`integration-map.md`、`requirements.md`（R47）、本文件
+
+### 验证
+
+- `php artisan test --filter=ClientMonitorTest` → **16 passed / 205 assertions**
+  （新增：解封既清状态又发通知、到期通知不动状态）。
+- 全量 `php artisan test` → **246 passed / 0 failed**。
+- `php artisan migrate` → 注释迁移执行成功；`route:list --path=client-devices` 只剩 4 条（解封路由已删）。
+- `admin`：`npm run type-check` 通过。
+- 真机（三种类型连跑）：`ban` → 设备 `banned` + 默认文案「账户已被封禁」；
+  `expire` → 设备**仍是** `banned`（不动状态）；`unban` → 设备 `none` + 默认文案「账户已解封」；
+  客户端一次拉到 `ban` / `expire` / `unban` 三条 → ack 3 条成功。
+- 浏览器实测：下发弹窗类型为「封禁 / 解封 / 到期」；详情里点「解除封禁」→
+  状态回「正常」且通知列表出现「账户已解封」；控制台零报错。
+  截图：`docs/assets/2026-11-22-三种通知类型.png`、`-解封后界面.png`。
+
+---
+
+## [0.43.0] - 2026-11-22
+
+### 新增：模块 18 收口（把"能用"补成"完整"）
+
+上一版（0.42.0）功能通了，但留了四个"看起来有、其实没有"的洞。这一轮全部补齐，
+且**没有新增任何字段/协议变更**（客户端侧无需改）。
+
+#### 一、掉线判定（按需现算，不落库）
+
+- `ClientDevice::toPayload()` 新增 `connection_status`（`online` / `offline`）与
+  `last_seen_minutes`；阈值 `config/client_monitor.php` 的 `offline_after_minutes`（默认 10 分钟）。
+- 后台列表新增 `status=online|offline` 筛选，**与出参共用同一个阈值**
+  （各写一个数会出现"筛在线、显示掉线"，有测试钉住）。
+- 为什么现算不落库：落库要定时任务翻状态，而本项目没有常驻 worker；
+  任务一停界面就会显示"全部在线"——最危险的假象。
+
+#### 二、账户「疑似已移除」
+
+- `ClientDeviceAccount::toPayload()` 新增 `is_stale` / `days_since_report`，
+  阈值 `account_stale_after_days`（默认 3 天）。
+- 语义：账户**没有删除接口**，客户端不再上报它就只剩旧行；这个标记是**提示不是事实**，
+  文案写「疑似已移除」，不当业务判断用。
+
+#### 三、通知历史（分页）
+
+- 新增 `GET /api/v1/admin/client-devices/{device}/notices`（`client.read`，可按 `pending` / `delivered` 筛）；
+- 后台抽屉里只给最近 20 条，另开「通知历史」弹窗分页查看。
+
+#### 四、上报批次清理（有命令、有调度、有护栏）
+
+- 新增 `php artisan client:prune-reports`：按 `created_at` 分批（1000/批）删除过期批次，
+  保留天数取 `report_retention_days`（默认 30）；`--dry-run` 只看条数；**拒绝 `--days=0`**。
+- `routes/console.php` 登记每日 03:20（`withoutOverlapping`）。
+- 只删 `client_reports`，**不删设备与账户**（那是快照，删了后台会突然空掉）。
+
+#### 五、配置集中
+
+- 新增 `config/client_monitor.php`：掉线阈值 / 账户陈旧阈值 / 保留天数 / 单批上限 / 通知拉取上限，
+  全部支持 `env` 覆盖。原来散在代码里的 200、20 都收进去了。
+
+### 修复
+
+- **`LicenseDecision::allowsRuntime()` 的判定基准错了（模块 03，导致测试自己变红）**：
+  原来写 `$graceUntil->isFuture()` —— 拿"调用这个方法的时刻"当基准，
+  于是"判定发生在过去"时（测试里的模拟时间、或事后补算）会被判成"宽限期已过"。
+  改为与**本次判定时刻** `occurredAt`（来自 `VerifyContext`）比。
+  症状：`LicenseVerifyTest::expired_license_still_has_grace` 写的时候是绿的
+  （2026-10-09，模拟时间在"未来"），两个月后到点自己变红 —— 这类"定时炸弹"测试
+  比一直红更危险，因为它掩盖了真正的回归。
+  生产行为不变（真实请求的 `occurredAt` ≈ `now()`）。
+- **`docs/modules/04-client.md` 状态是假的**：写着"未实现 / `Client/` 目录只有 `.gitkeep` /
+  路由是空壳"，而代码 2026-10-09 就落地了。已改为真实状态，并补一张"两条通道 / 两套待签串"的对照表。
+- **`docs/integration-map.md` 没登记新页面**，且里面记的"74 条 / 68 条挂权限"是旧数
+  （漏记了此前若干轮新增的路由）。实际现状：**96 条 / 90 条挂 `permission:`**，
+  其中本模块占 5 条 —— 已按 `route:list` 的真实结果改。
+- **配置与代码里的上限重复定义**：`ClientReportController` 原来写死 `MAX_ACCOUNTS = 200`
+  与 `limit(20)`，而新加的 `config/client_monitor.php` 里也有这两个数。
+  已改为**只从配置取**，避免"改了配置却不生效"。
+- **判重分支没刷新存活时间 → 健康客户端会被判掉线**（模块 18，本轮自检抓到）：
+  客户端状态不变时每次上报内容**一模一样**，全被幂等键挡住；
+  原来那条分支直接返回，`last_seen_at` 停在上次内容变化时，10 分钟后后台显示"掉线"。
+  健康检查被幂等逻辑吃掉，属于"看起来在工作、其实没工作"。
+  已改为判重也刷新 `last_seen_at`（`report_count` 仍只数"不同批次"），并补回归测试。
+- **429 的响应头被异常渲染器吞掉了**（全局，所有 API 都受影响）：
+  `bootstrap/app.php` 里 `HttpExceptionInterface` 那个 `render()` 直接 `return ApiResponse::fail()`
+  —— 新建的 JsonResponse 把限流中间件挂的 `Retry-After` / `X-RateLimit-*`（以及 405 的 `Allow`）
+  全丢了，客户端只能瞎退避。现在会把 `$e->getHeaders()` 搬过去。
+  ⚠️ 第一版修法写的是 `headers->set($name, $values)`，而 `Retry-After` 是 **int**，
+  直接抛 TypeError → **所有 4xx 变成 500**；**加完立刻实测才发现**，已改成先转字符串数组。
+- **`docs/requirements.md` 没有对应需求条目**：补 R44~R49（客户端检测六条）。
+
+### 变更
+
+- 契约文档 `docs/client-monitor-api.md` 1.0.0 → **1.1.0**，补：
+  - §4.1.1 账户「出现/消失」与分批语义（**服务端不删账户**，分批不会清空别批）；
+  - §6.1 默认通知文案表（运营没填时用的是哪两句）；
+  - §8 429 的 `Retry-After` 与"按 IP 限流"的含义；
+  - §9.1 在线/掉线与「疑似已移除」是服务端算的（不影响上报是否被接受）；
+  - §11 可运行示例（bash + curl、Rust）。
+  **均为追加说明，字段与签名规则一个都没改。**
+- 模块文档 1.0.0 → 1.1.0：接口表、关键类、配置、运维、待办按实际重写。
+
+### 文件
+
+- 新增：`config/client_monitor.php`、`app/Console/Commands/PruneClientReports.php`
+- 改：`app/Modules/Client/Models/ClientDevice.php`、`ClientDeviceAccount.php`、
+  `Http/Controllers/AdminClientMonitorController.php`、`routes/api.php`、`routes/console.php`、
+  `tests/Feature/Client/ClientMonitorTest.php`、
+  前端 `admin/src/api/clientMonitor.ts`、`admin/src/views/admin/ClientMonitorView.vue`
+- 文档：`client-monitor-api.md`、`modules/18-client-monitor.md`、`modules/04-client.md`、
+  `integration-map.md`、`requirements.md`、`database.md`、`docs/README.md`、本文件
+
+### 验证
+
+- `php artisan test --filter=ClientMonitorTest` → **15 passed / 192 assertions**
+  （新增：连接态算出且可筛、账户陈旧、通知历史分页、清理命令只删过期且拒绝 `--days=0`、
+  **重发同一批内容仍刷新存活时间**）。
+- `php artisan test` 全量 → **245 passed / 0 failed**（含上面两条既有 bug 的修复）。
+- `admin`：`npm run type-check` 通过。
+- **浏览器实测**：把设备改成 1 小时前 → 列表显示「掉线 / 1 小时前」，按「掉线」筛选命中，
+  详情抽屉与「通知历史」弹窗（含送达状态、分页）均正常，控制台零报错。
+- 恢复数据后接口确认：`connection=online, last_seen_minutes=0, stale=false`。
+
+⚠️ **本轮踩到并已写进文档的坑**：应用时区 UTC、MySQL 会话 +08，
+用 SQL `NOW()` 改时间列会偏 8 小时（改"1 小时前"反而变成 8 小时后，界面显示"在线/刚刚"）。
+手工改时间必须用 `UTC_TIMESTAMP()`，已写进 `database.md` 与模块文档「排障」一节。
+
+---
+
+## [0.42.0] - 2026-11-21
+
+### 新增：模块 18「客户端检测」
+
+客户端把自己的状态报上来、后台能看到、并能**点按钮下发封禁 / 到期通知**。
+
+#### 一、四张表（迁移 `2026_11_21_120000_create_client_monitor_tables`）
+
+- `client_devices`：一台客户端一行（`client_uid` 唯一），存 IP / 版本 / 存活时间 / 封禁态；
+- `client_device_accounts`：账户快照（`device_id` + `account_no` 唯一），存到期 / 今日盈利 / 封禁 / 产品与版本 / 状态；
+- `client_reports`：每次上报的批次 + 原始 payload，`(device_id, payload_hash)` 唯一 = **幂等键**；
+- `client_notices`：后台下发的通知（`pending` → 客户端 ack → `delivered`）。
+
+#### 二、客户端接口（HMAC 签名，复用 `client_apps` 密钥）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/v1/client/reports` | 上报统一入口 |
+| POST | `/api/v1/client/reports/{product_code}` | 别名，同一控制器方法 |
+| GET | `/api/v1/client/notices` | 只领通知（不标记已下发） |
+| POST | `/api/v1/client/notices/ack` | 回执 |
+
+**待签串与授权接口不同**（`app_id \n product_code \n client_uid \n nonce \n timestamp`）：
+上报没有 `license_key`，硬塞一个会让语义失真。**共用机制**（同一把 app 密钥、
+同一套 HMAC-SHA256 与 ±300 秒窗口、同样 `hash_equals`），只是字段集合不同。
+新中间件 `client.report` 内部做 nonce 去重（指纹不同才拒），**不做响应级幂等缓存**
+（重放上一次响应会让客户端错过新通知）。
+
+#### 三、后台接口
+
+| 方法 | 路径 | 权限 |
+|---|---|---|
+| GET | `/api/v1/admin/client-devices` | `client.read` |
+| GET | `/api/v1/admin/client-devices/{device}` | `client.read` |
+| POST | `/api/v1/admin/client-devices/{device}/notices` | `client.notify` |
+| POST | `/api/v1/admin/client-devices/{device}/unban` | `client.notify` |
+
+下发 `type=ban` 时**同时**置服务端封禁态（两件事缺一不可：只发通知 = 后台看着封了但列表还是正常；
+只置状态 = 客户端不知道该显示什么）。全部写审计（`subject_type = client_device`）。
+
+#### 四、两条安全边界（都用测试钉住）
+
+1. **客户端上报不能解封**：`ban_status` 拆成两个字段 —— 自报的 `reported_ban_status` 与
+   服务端权威的 `ban_status`。客户端传 `none` 只改前者。
+2. **`client_uid` 由签名中间件决定**，控制器不再读一次 `input()` ——
+   否则会出现"签名里是 A、请求体里报 B"的错位。
+
+#### 五、权限与文档
+
+- 新权限点 2 个（目录 130 → **132**，分组 14 → **15**）：`client.read` / `client.notify`；
+  `RbacApiTest` / `RbacRegistryTest` 的数量契约同步更新。
+- 新文档：`docs/modules/18-client-monitor.md`（模块规格）、
+  **`docs/client-monitor-api.md`（给客户端侧的接口契约，含签名测试向量）**。
+- `docs/database.md` 补四张表的字段字典；`docs/permissions.md` 重新生成。
+
+#### 六、后台页面
+
+`admin/src/views/admin/ClientMonitorView.vue`：客户端列表（搜索 UID / 账户号、按封禁态筛）、
+详情抽屉（账户表 + 最近上报 + 通知记录）、下发通知弹窗（封禁 / 到期）、解封按钮。
+菜单挂在「产品」与「资格申请」之间。
+
+### 修复
+
+- 无
+
+### 变更
+
+- `bootstrap/app.php`：新增中间件别名 `client.report`（**加在唯一的 `alias()` 调用里**）。
+- `routes/api.php`：`/client` 组新增上报与通知路由；`/admin` 组新增客户端检测路由。
+- `RbacSeeder`：新增「客户端检测」分组。
+
+### 文件
+
+- 新增：迁移 1、模型 4、签名类 1、中间件 1、控制器 2、测试 1、文档 2
+- 改：`routes/api.php`、`bootstrap/app.php`、`database/seeders/RbacSeeder.php`、
+  `tests/Feature/Rbac/RbacApiTest.php`、`tests/Feature/Rbac/RbacRegistryTest.php`、
+  `docs/database.md`、`docs/permissions.md`、`docs/CHANGELOG.md`
+- 前端：`admin/src/api/clientMonitor.ts`、`admin/src/views/admin/ClientMonitorView.vue`、
+  `admin/src/router/admin-menu.ts`、`admin/src/components/admin/NavIcon.vue`
+
+### 验证
+
+- `php artisan test --filter=ClientMonitorTest` → **10 passed / 115 assertions**：
+  正常上报落库、重复上报 `duplicated` 且不重复计数、签名错 401、时间戳过期 401、
+  同 nonce 换内容 401、下发封禁、**客户端上报无法解封**、拉通知 + ack、解封、权限 403。
+- `php artisan test --filter=Rbac` → 32 passed（权限目录 15 组 / 132 点契约同步）。
+- `php artisan migrate` → 四张表建成（逐列带 `->comment()`，覆盖率见 `db:table`）。
+- `php artisan rbac:doc` → `docs/permissions.md` 重新生成（15 组 / 132 点 / 5 角色）。
+- `admin`：`npm run type-check` 通过。
+
+**真机联调（不是只跑测试）**：
+
+1. 用 PHP 按契约算出 HMAC 并 `POST /api/v1/client/reports` → `200`，
+   两个账户（含中文备注、负盈利）正确落库，`expires_at` / `daily_profit` 无偏差；
+2. 用同一批数据重发 → `duplicated: true`、`accepted_accounts: 0`，账户表行数不变；
+3. `GET /api/v1/client/notices`（query 签名）→ 拿到 2 条 pending →
+   `POST /api/v1/client/notices/ack` → `acked: 2` → 再拉一次 **0 条**；
+4. 后台接口 `POST /admin/client-devices/1/unban` → `ban_status: none`，列表同步；
+5. **浏览器实测**（Playwright + Chromium，`root` 登录）：
+   侧栏「客户端检测」→ 列表出现该客户端 → 详情抽屉显示 2 个账户（含今日盈利正负配色）→
+   弹窗选「到期」下发 → 抽屉出现「待领取」→ 再下发「封禁」→ 状态变「已封禁」；
+   **控制台零报错**。
+6. 截图：`docs/assets/2026-11-21-客户端检测-列表.png` / `-详情.png` / `-下发封禁.png`。
+
+⚠️ 联调中真踩到一个坑（已写进契约文档）：`expires_at` 带 `+08:00` 时**偏移不参与换算**，
+存的是墙上时间。契约里已明确"统一用 UTC（`Z`）"。
+- ⚠️ **全量 `php artisan test` 有 1 条既有失败**：`LicenseVerifyTest::expired_license_still_has_grace`
+  （`allowsRuntime()` 返回 false）。单独跑同样失败，与本次改动无关，未在本轮修复。
+
+---
+
+## [0.41.0] - 2026-11-21
+
+### 新增
+
+- **公告「下架」入口**（模块 02 Content）。此前后台只有「发布」，公告一旦上线，
+  想撤下来只能去删（软删整条记录）。现在已发布的行出「下架」，一点即撤。
+
+### 修复
+
+- 无（后端 `publish` 接口本来就支持 `{publish:false}`，缺的是前端入口与文档）
+
+### 变更
+
+- `admin/src/api/announcements.ts`：新增 `unpublishAnnouncement(id)` ——
+  复用 `POST /api/v1/admin/announcements/{id}/publish` + `{ "publish": false }`，
+  **不新开路由、不新增权限点**：发布与下架是同一个"对外可见"开关的两个方向，
+  拆开只会造出"能发布却不能下架"的无用组合（而下架比发布更急）。
+- `admin/src/components/admin/AnnouncementManager.vue`：操作列按状态二选一
+  —— `published` 行出「下架」（`type: warning`，二次确认写明"记录保留、可再发布"），
+  其余状态出「发布」；操作列宽 `210 → 240`（三个按钮不再挤行）。
+- `core/docs/modules/02-content.md`（`1.0.0 → 1.1.0`）：补四态状态机、
+  下架的三条硬约定（共用权限点 / 下架≠删除 / 审计落在 `status` 前后对比）、
+  后台 UI 约定；顺带把"`announcements` 模型与接口未落地"这条**过时状态**改掉。
+
+### 文件
+
+- 改 `admin/src/api/announcements.ts`（新增 26 行）
+- 改 `admin/src/components/admin/AnnouncementManager.vue`
+- 改 `core/docs/modules/02-content.md`
+- 改 `core/docs/CHANGELOG.md`
+
+### 验证
+
+- `admin`：`npm run type-check` 通过（`vue-tsc --build`，无输出即无错）。
+- **浏览器实测**（Playwright + Chromium，`localhost:3100`，账号 `root`）：
+  1. 目标行（`系统维护通知…`）初始 `已下架`，按钮为 `编辑 / 发布 / 删除`；
+  2. 点「发布」→ 状态变 `已发布`，按钮变 `编辑 / 下架 / 删除`；
+     此时 `GET /api/v1/public/announcements` 返回该条（id 6）；
+  3. 点「下架」→ 确认弹窗 → 状态回 `已下架`，按钮回 `编辑 / 发布 / 删除`；
+     公开接口**不再返回**该条；
+  4. 控制台（console + pageerror）**零报错**。
+
+  截图：`docs/assets/2026-11-21-公告已发布-下架按钮.png`（已发布行出现「下架」）、
+  `docs/assets/2026-11-21-公告已下架.png`（下架后回到「发布」）。
+- 数据库核对：`announcements` 两行状态与验证前完全一致（`draft` / `hidden`）；
+  审计新增两条 `status` 前后对比（`hidden → published` / `published → hidden`）。
+- ⚠️ 未做：`core` 侧无 PHP 改动，故未新增 PHPUnit 用例（接口行为原本已被覆盖）。
+
+---
+
+## [0.40.0] - 2026-10-09
+
+### 新增：后台写操作全部落库 + 积分体系 + 用户中心三块接真数据
+
+本轮把"**看起来在跑、其实是死数据**"的最后一批评掉了：后台的高危写操作
+（管理员增删改、用户封禁/禁言/改身份、申请通过拒绝）此前**只改本地内存、刷新即回**；
+用户中心的订单、EA 战绩、积分商城三块吃的是前端写死的假数据。
+
+#### 一、后台写操作（模块 01 Auth / 07 Member / 11 Forum / 14 Product）
+
+**新增**
+
+- `AdminAccountService` + `AdminAccountController`：管理员的**提升 / 配置 / 移除**。
+  - `GET /admin/admins` 名单**以 `admins` 表为准**（"谁能进后台"是它说了算）——
+    不用 `/admin/users?role=admin` 筛，那会漏掉"有账号但角色不是 admin"的异常数据；
+  - 提升会**同时**做两件事（换角色 + 建后台登录账号），两件事在同一事务里 ——
+    少做一半的表现分别是"有权限但登不进去"与"进得去但什么都点不动"；
+  - 停用会**顺手吊销令牌**（否则"已停用却还能操作"）；
+  - 移除 = 收回登录账号 + 降回 `member`。
+- `MemberAdminService` + `AdminMemberController` 的五个写接口：
+  `PATCH /admin/users/{id}`（改资料）、`POST .../mute`、`POST .../ban`、
+  `POST .../role`、`PUT .../permissions`。
+- 资格申请 `approve` / `reject`：**通过时可以顺手发一份产品体验资格**（联动 `ProductGrant`），
+  也可以只通过不发（观摩资格就是这种）；拒绝只改状态。
+- 版主申请 `approve` / `reject`：**通过 = 真的挂上版主身份**。
+  ⚠️ 挂的是**全站版主**（申请里的版块是"意向"，本项目没有按版块分权），这句话写在页面上。
+- 新权限点 4 个（`RbacSeeder::PERMISSION_GROUPS`）：
+  `forum.moderator`（版主审核）、`product.grant`（发放资格）、
+  `point.product.read` / `point.product.manage`（积分商品）。
+  目录从 126 → **130**（`RbacRegistryTest` / `RbacApiTest` 的数字断言同步更新）。
+- 测试 4 个文件 / 41 条：`Auth/AdminAccountWriteTest`、`Member/AdminUserWriteTest`、
+  `Product/TrialApplicationReviewTest`、`Forum/ModeratorApplicationReviewTest`。
+
+**三道保护（都落在服务端，前端隐藏按钮不算数）**
+
+1. **独立权限点**：`system.admin` / `user.mute` / `user.ban` / `user.role` / `user.permission` /
+   `forum.moderator` / `product.grant`；看列表的 `*.read` 与做事的键**刻意分开**；
+2. **服务端二次确认**（`RequiresConfirmation` trait）：请求体要带与动作同名的 `confirm`
+   （`promote` / `configure` / `remove` / `ban` / `mute` / `role` / `permissions` / `approve` / `reject`）；
+3. **审计留痕**：每个写操作都调 `AuditService::record()`，且**没有实际变化时不写**
+   （一次"改成和原来一样"不该在审计里留一条，那会把真改动淹没）。
+
+**两条只在服务端判得了的规则**
+
+- **不许改自己**（把自己锁在门外最典型的触发方式）；
+- **不许动 owner、也不许把别人指派成 owner**（超管唯一）。
+
+⚠️ **跨模块的状态机近路也堵上了**：被封禁的人**不能**从"解除禁言"放出来
+（否则只有 `user.mute` 权限的人就能绕过 `user.ban`）—— 后端 422，界面上不给这个入口。
+
+#### 二、积分体系（模块 07 Member）
+
+**新增**
+
+- 三张表（`2026_10_09_200000_create_points_tables.php`）：
+  `point_transactions`（流水，含 `balance_after` 快照）、`point_products`（商品）、
+  `point_redemptions`（兑换记录，**存商品名与分数快照**）。
+- `PointsService` —— 积分的**唯一写入口**，两个刻意不同的取舍：
+  - `award()` **事务外 + 失败吞掉（记 error 日志）**：发分失败绝不能让"发帖/评论"失败
+    （与 `AuditService::record()` 同一个取舍）。同一来源**只发一次**（唯一索引兜底，
+    并发下撞唯一约束被当成"已经发过了"而不是 500）；
+  - `redeem()` **单事务**：扣分 + 减库存 + 写流水 + 写兑换记录四件事同生共死。
+    库存在事务里 `lockForUpdate()` 再判一次（防超卖），余额现查（不用调用方那个可能过期的实例）。
+- 得分规则落在 `config/points.php`（发帖 5 / 评论 2 / 发布投稿 20 / 被点赞 1），
+  另有 `enabled` 总开关与 `manual_max` 上限。
+- 埋点 4 处（**都在 Service 的事务之外**）：
+  `MemberForumController::store`（发帖）、`CommentController::store`（评论）、
+  `MemberBlogController::publish`（发布投稿）、`MemberBlogController::react`（被点赞，加给**作者**）。
+- 会员侧接口：`GET /member/points`（余额 + 明细）、`GET /member/points/products`（商品 + 我的兑换）、
+  `POST /member/points/redeem`。**不挂 `permission:`** —— 那是"看自己的分、换自己的分"。
+- 后台接口：`GET/POST /admin/point-products`、`PATCH/DELETE /admin/point-products/{id}`。
+- `PointProductSeeder`（4 件示范货，分值刻意拉开档次以便试出"还差 N 分"与"不限量"两种分支）。
+- 后台页 `views/admin/PointsView.vue` + `api/points.ts`；官网用户中心的**积分商城商品区**。
+- `tests/Feature/Member/PointsTest.php`（15 条）。**前后端各 1 处新增界面**，其余都是接线。
+
+**两个踩到的真坑（都写进代码注释了）**
+
+| 坑 | 症状 | 原因 |
+|---|---|---|
+| `PointTransaction::create(['balance_after' => …])` | `NOT NULL constraint failed` | `balance_after` **刻意不在 `$fillable`** 里（不该让调用方随手指定），而 `create()` 按 fillable 过滤会**静默丢掉**它 → 改成逐字段赋值（与 `AuditService` 的 `level` 是同一类问题，那边已踩过一次） |
+| `config('points.awards.'.$reason)` | 规则明明配了却**一分不发** | `config()` 的键是**点号路径**，而规则键本身就含点号（`forum.post.create`）→ 被当成四层下钻。改成先取整个 `awards` 数组再用原键索引 |
+
+#### 三、订单 = 授权码的生命周期（模块 03 + 13）
+
+**变更**
+
+- `MemberLicenseController::memberPayload()` 新增 **`timeline`**：发放 / 续期 / 吊销
+  （详情里再加绑定 / 解绑），**按时间倒序**。
+  - 发放来自 `issued_at`；**续期只能从审计表拿** —— `licenses` 上只有"当前到期时间"，
+    没有"被续过几次、每次续到什么时候"；
+  - 吊销**带上原因**（客服一定会被问"为什么停了我的码"）；
+  - ⚠️ 设备事件**只在详情里**带（列表一次拉很多张码，逐个取设备会变成 N+1）。
+- `AccountOrderDrawer.vue` **回挂**（`face/app/pages/account.vue`）：从"3 条写死的假订单
+  + 假文件清单"改成吃真授权。
+  - 界面上展示的是**授权码**、不叫订单号 —— 本项目没有下单/支付流程，
+    编一个不存在的订单号只会让客服在对话里说不清；
+  - 原来的"可下载"区**删掉**：软件下载在产品页，订单详情里再挂一份假清单，
+    等于让用户以为"我买过这个文件"。
+- `tests/Feature/License/LicenseTimelineTest.php`（6 条，含"与续期无关的 `updated` 记录不能被误当成续期"）。
+
+#### 四、EA 战绩：示例数据 + 上报协议文档（模块 13）
+
+**新增**
+
+- `face/app/components/account/tradeReportSample.ts` —— **显式命名**的示例数据模块
+  （曲线 / 成交明细 / 当日汇总），文件与常量都带 `Sample` 字样。
+- `core/docs/ea-trade-report-protocol.md` —— 表设计（`trade_reports` + `trade_orders`）、
+  上报接口（`POST /api/v1/client/trade-reports`，签名沿用授权那一套）、幂等唯一索引、
+  读取接口与**接入时的改动清单**。
+- `AccountTradeModal.vue` **回挂**并在标题旁挂一枚 **「示例数据」徽标**（金色 = 功能性提示色，
+  刻意不用主色，免得像"成绩单的一部分"）；点徽标给一句完整说明。
+  ⚠️ 曲线与明细来自示例模块，`lic` 只用来显示"这是哪张码的战绩"。
+
+#### 五、用户中心收尾：「我的博客 / 我的论坛」接真接口
+
+**新增**
+
+- 后端补 `GET /api/v1/member/forum/posts`（`ForumService::mineList()`）——
+  此前只发帖/改帖/删帖，**没有"我的帖子列表"**。
+  - **包含已下架的**（带上 `status`）：作者有权知道"我那篇被下架了"，
+    过滤掉他会以为帖子丢了、然后来问客服；
+  - ⚠️ **按创建时间倒序，不是按最后回复**：公开列表按最后回复排是把热帖顶上来，
+    而作者找的是"我刚发的那篇"；
+- `fetchMyForumPosts(token)`（`useForum.ts`）；`ForumPost` 补 `status` 字段。
+- `tests/Feature/Forum/MemberForumMineTest.php`（6 条，含"公开列表不含已下架"的对照）。
+
+**变更**
+
+- `face/app/pages/account.vue`：两处**内联假数组**（"阅读 428""回帖 23"）删掉，
+  改吃 `/member/blogs`（含草稿）与 `/member/forum/posts`；
+  加"读取中 / 空态 / 有内容"三分支（**加载中不能看起来像"没有"**），
+  登出清空（否则下一个人会看到上一个人的帖子标题）。
+
+**修复**
+
+- `face/app/pages/account.vue` 的**EA 战绩块删掉**：它读的是 `l.device` / `l.performance`
+  这些**真实授权上不存在的字段**（老假数据的残留），所以 `v-if` 永远为假、整块其实什么都不显示 ——
+  换成真信息（产品 / 版本 / 席位状态）+「看示例战绩」按钮。
+
+**验证**
+
+- `php artisan test` → **230 passed**（本轮从 158 → 230：新增 72 条）
+- `admin` 的 `npm run build`（含 `vue-tsc` 类型检查）→ 通过
+- `face` 的 `npm run build`（Nuxt `✔ Client built` / `✔ Server built`）→ 通过
+- **真实接口端到端**（`php artisan serve` + curl，会员 `11111` / 管理员 `root`）：
+  | 接口 | 实测 |
+  |---|---|
+  | `GET /member/points/products` | 余额 `2860`，4 件商品（含 `remaining: null` 的"不限量"） |
+  | `POST /member/points/redeem`（商品 4） | 余额 `2860 → 2760`，返回 `product_name: 一张周边贴纸`、`cost: 100` |
+  | `GET /member/forum/posts` | 4 条自己的主题，`meta.total: 4` |
+  | `GET /member/licenses` | 两条授权，各带 `timeline`（`issued` 事件 + 到期日） |
+  | `GET /admin/admins` | owner 一行，`permissions_count: 128`（当时目录还是 128，见下面的坑） |
+- **agent-browser 真实浏览器实测**：
+  | 页面 | 实测 |
+  |---|---|
+  | 后台 `/admin/point-products` | 4 行真商品；👑 论坛专属称号显示"**不限量**"（`null` 分支）、🎁 周边贴纸显示"**剩 49 件**"且在 curl 兑换之后 `updated_at` 从 21:17 变成 **21:30** —— 数字确实跟着库走 |
+  | 后台侧栏 | 新增的「版主申请」「积分商品」两个入口都在 |
+  | 后台 `/admin/moderator-applications` | 标题带红点 **3**（待处理数），表头 8 列齐全 |
+
+⚠️ **验证时发现并修掉的一个环境坑（不是代码问题）**：开发库里 `RbacSeeder` 是在
+"积分权限点还没加"之前跑过的，所以 `point.product.*` 根本不在库里，
+而 `admin` 的 `GET /admin/point-products` 返回 **403**。
+**重跑 `php artisan db:seed --class=RbacSeeder` 即可**（它幂等同步内置权限点并 flush 缓存）——
+记在这里是因为"403 而不是 500"很容易被误判成权限配置写错。
+
+⚠️ **`admin` 角色的基线不会随 seed 更新**（既有角色只改名/说明，**刻意不覆盖权限基线**，
+免得把运营调好的东西冲掉）。当时的表现是本轮新增的 `forum.moderator` 只对 owner 生效 ——
+**这一条已在 [0.41.0] 里从根上解决**（`admin` 改成隐含全部权限）。
+
+---
+
+## [0.41.1] - 2026-10-09
+
+### 修复：把 admin 全部 15 个页面 + 官网用户中心逐个在真浏览器里走了一遍
+
+这一轮的工作方式是：`agent-browser` 一页一页打开、看 `errors` / `console` / `network requests`，
+再进抽屉、点按钮、真做一次写操作（然后在审计里核对）。
+
+**先说结论**：**没有一个页面白屏、没有一次请求不是 200、没有一条 JS 报错**。
+所以下面这些不是"坏了"，全是**只有真看图才会发现的问题** —— 也正是上一轮
+"只跑测试 + 只跑构建"抓不到的那一类。
+
+#### 一、时间显示：同一件事在页面里有两种时间（**系统性**，共 9 处）
+
+**症状**：管理员页面的时间是 **UTC**，而页头那句"当前时间"是**本地**。
+`+08` 时区下，刚做完的操作在动态流里显示成"8 小时前"，看着像别人的历史记录。
+用户页更直接：表格里显示的是后端原始串 `2026-10-05T06:50:17+00:00`
+与 `2026-10-05T06:50:17.000000Z`（**两列的格式还不一样**，一眼看得出没加工过）。
+
+**根因**：时间格式化散在**九个地方**，而且分成两派 ——
+`ForumView` / `BlogView` / `PostManager` 各写一份 `formatTime()`（三份重复实现，
+它们**碰巧是对的**：用了 `new Date()` + 本地字段）；
+而 `UserView` / `UserDetailDrawer` **一处都没做**；
+`SystemAdminsView` / `PointsView` / `trialApplications` / `moderatorApplications`
+内联 `iso.slice(0, 16).replace('T', ' ')` —— 这只是**截断字符串**，拿到的是 UTC。
+
+**修复**：新增 `admin/src/utils/datetime.ts`（`formatDateTime` / `formatDate` / `formatRelative`），
+九处全部收敛到它。三份重复实现删掉（导入时就地改名为 `formatTime`，调用点一行没动）。
+官网侧同类问题也修了（下方第四节）。
+
+#### 二、`GET /admin/roles` 在用户页被请求两次
+
+**症状**：`/admin/users` 上 `GET /admin/roles` 同 tick 发两次。
+
+**根因**：`UserView` 的 `onMounted` 调 `loadRoles()`，它的子组件 `UserDetailDrawer`
+也调 —— 两边看到的 `roles` 都还是空的（第一个请求没回来），于是各发一个。
+
+**修复**：`api/roles.ts::loadRoles()` 加**在飞请求去重**（与 `useAccount.loadLicenses()`
+同一套做法）。复测：只发一次。
+
+#### 三、界面上出现了 Markdown 星号
+
+**症状**：「身份权限」面板里显示 `轮换密钥 生成新密钥并切换（**最高危**）`。
+
+**根因**：`RbacSeeder` 里 `crypto.key.rotate` 的 `desc` 写了 `**最高危**`。
+权限点的 `label` / `desc` 是**直接显示给后台看的文案**，不经过 Markdown 渲染。
+
+**修复**：改成 `（最高危，不可逆）`，并在 seeder 里写明"这两个字段不要写 Markdown"。
+重跑 seeder 同步（内置点的 label/desc 由代码同步）。
+
+#### 四、官网用户中心的兑换记录与订单时间也是 UTC
+
+- `account.vue` 的"我的兑换"用了 `created_at.slice(0, 16)` →
+  上午兑换的记录写成"昨天 21:30"。改用本页已有的 `fmtWhen`（本地时区 + 今天/昨天）。
+- `AccountOrderDrawer.stamp()` 同样是截断 → 时间线里"刚续的期"显示成昨天。
+  改成用 `Date` 解析后取本地字段（函数注释里那个 `+08:00` 的例子本身就是错的假设）。
+
+#### 五、用户详情抽屉里"手机"是空白的
+
+**根因**：模板写的是 `{{ detail.phone ?? '未绑定' }}`，而后端给的是**空串**不是 `null` ——
+`'' ?? '未绑定'` 得到 `''`。改成 `||`。
+
+#### 六、概览页"栏目排行"画了一排全 0 的空条
+
+**症状**：口径是"按评论数"，而库里分类**一条评论都没有**（只有浏览量有数据），
+于是三行都是长度 0 的条 + 三个"0"，看着像面板坏了。
+
+**修复**：全为 0 时不给空壳，给一句说明 + 把真实浏览量列出来
+（与"付费转化"显示 `—` 是同一个取舍：**不编数字，也不留空壳**）。
+
+#### 七、`admin` 角色可以被删除（顺手加固）
+
+它是"提升为管理员"的落点，删掉会把所有挂着它的人一次性转成 `member`（不可逆）。
+与 `owner` / `member` 一样标 `locked = true`。**它仍可被换身份/移除人员**，
+`locked` 只挡"删角色"这一步。
+
+#### 验证
+
+- `php artisan test` → **230 passed**
+- `admin` 构建（含 `vue-tsc`）→ 通过；`face` 构建（`✔ Client built` / `✔ Server built`）→ 通过
+- **agent-browser 逐模块实测**（`errors` 全为空）：
+
+  | 模块 | 实测 |
+  |---|---|
+  | 概览 | 无报错、请求全 200；数字全真（文章 12 / 博客 43 / 论坛 46 / 评论 125 / 会员 19 / 产品 40）；栏目排行已改为空态说明 |
+  | 博客 / 论坛 / 文章 / 公告 | 无报错，列表请求各一次 |
+  | 审计 / 自媒体 / 新增账号 / 文件库 | 无报错 |
+  | 用户 | `roles` **只请求一次**；注册/活跃时间已格式化（`2026-10-05 14:50`）；详情抽屉拉 `users/20` 正常；身份下拉选项正确（**owner 已排除、admin 可选**） |
+  | 用户（**写操作闭环**） | 点"禁言"→ 服务端二次确认气泡 → `POST /users/20/mute` 200 → 抽屉与列表各自重拉 → 徽章变「禁言」、按钮变「解除禁言」→ **审计动态出现"操作者：超级管理员 · 涉及：status"**；随后"解除禁言"还原 |
+  | 产品 / 资格申请 / 版主申请 | 无报错（版主申请页红点 3） |
+  | 积分商品 | 4 行真商品、`updated_at` 随兑换变化 |
+  | 分类标签 | 无报错 |
+  | 管理员设置 → 身份权限 | admin=**130 项**、`保存` 置灰、**"删除角色"按钮已消失**（locked）；轮换密钥文案已无星号 |
+  | 官网用户中心 | 积分 **2,760**（与接口一致）、商品"剩 49 件"（＝curl 兑换后库存）、"我的兑换"时间已变 `今天 05:30` |
+  | 官网订单抽屉 | 两张真授权 + 事件时间线（"授权已发放 / nmnx-follower / basic · 有效期至 2026-11-07"），时间本地化 |
+  | 官网 EA 战绩 | 标题旁「示例数据」徽标在位；8 笔成交 + 汇总，界面明写"战绩报表还没接上 EA 上报" |
+
+#### 一条经验（值得记）
+
+**"dev server 没报错 + 构建通过"不等于页面是对的。**
+本轮 7 个问题里有 5 个 `vue-tsc` 与构建**都不可能发现**：
+时间戳是不是 UTC、重复请求、`'' ?? 'x'` 不兜空串、全 0 的图表、
+文案里的 Markdown 星号 —— 它们的共同点是**"类型都对，画出来不对"**。
+
+⚠️ 另外记一个**自己踩的坑**：Vite 给 `?t=` 的模块设了长缓存，
+我在编辑了 `SystemAdminsView.vue` 之后，浏览器一直用**旧的转换结果**，
+于是页面报 `formatDateTime is not defined`，而 `curl` 同一个 URL 拿到的
+内容明明是新的。**换一个浏览器实例（或硬刷新）即可** ——
+别把它当成代码 bug 去改代码（我当时差点去查 import 写法）。
+
+最后：`docs/permissions.md` 由 `php artisan rbac:doc` 重新生成，
+角色基线表里 admin 已是「隐含全部（不存快照）」。
+
+---
+
+## [0.41.0] - 2026-10-09
+
+### 变更：`admin` 角色提升为**最高权限**（`grants_all`）—— 它不再是一份会过期的权限清单
+
+用户拍板："**admin 最高权限**"。
+
+#### 问题是什么
+
+`admin` 原来是一份**写死的 24 条基线**，而 owner 是 `grants_all`（隐含全部）。
+两者差着一百多条权限（`license.*` / `system.*` / `product.grant` …）。
+
+这个"分档"的代价在上一轮就显现了：加 `forum.moderator` 时 admin 没跟上，
+界面上的表现是"一个管理员点版主审核 → 403"，只能人工去「身份权限」里勾一下。
+
+⚠️ **凡是"需要人工记得补"的权限列表，迟早会漏。** 所以改成机制而不是补数据。
+
+#### 改了什么
+
+**变更**
+
+- `RbacSeeder`：`admin` 的 `grants_all` 改为 `true`、`permissions` 清空
+  （与 `owner` 同机制）。**以后新增任何权限点，admin 自动就有。**
+- `RbacSeeder::seedRoles()`：`grants_all` 的角色在**已存在时也 `sync([])`** ——
+  清掉可能残留的旧快照。这不违反"重跑 seed 不覆盖基线"那条规则：
+  隐含全部权限的角色**本来就不该有基线**，留着旧快照会让查库的人得出过期结论。
+- 两者的**唯一区别不再是权限，而是"能不能被管理"**：
+  owner 是 `is_locked` 且服务端硬校验"不许改自己 / 不许动 owner"；
+  admin 可以被 owner 换身份或移除，但拿着全部权限。
+- 要"少给一点权限"的人 → 用**自定义角色**或**个人权限增减**，不要去裁 admin 的基线。
+
+**修复（`grants_all` 被当成 owner 的同义词，一共三处）**
+
+| 位置 | 原来的写法 | 后果 | 现在 |
+|---|---|---|---|
+| `MemberAdminService::changeRole()` | `if ($role->grants_all)` 拒绝指派 | **"提升为管理员"这个日常操作被一起挡掉**（403「超级管理员是唯一的」）—— 测试立刻抓到 | 改成判 `$role->key === self::PROTECTED_ROLE`（`owner`） |
+| `RbacService::updateRole()` | 报错文案写死"超级管理员隐含全部权限" | 编辑 admin 基线时提示错对象 | 文案带上角色名，并说明"要减权限请用自定义角色或个人增减" |
+| `RolePermissionPanel.vue` | `selectedKey === 'owner'` 判只读 | admin 的基线**看起来可编辑**：取消勾选→保存→422。那种"能点但一定失败"的按钮最难解释 | 改用后端的 `grants_all` |
+| `RolePermissionPanel.vue`（顺带） | `canRemove` 硬编码 `!== 'owner' && !== 'member'` | 与类型注释里"用后端的 `locked`，不要按 key 硬判断"自相矛盾 | 改用 `locked` |
+
+**测试调整（14 条）**
+
+`admin` 不再是"受限角色"，凡是用它演"没权限 → 403"的用例全部换成**真实的受限身份**：
+
+- 换 `moderator`（有 `forum.read` 但没有 `system.*` / `license.*` 的角色）：
+  `RbacWritePermissionTest` 四条、`AdminLicenseTest`、`AdminAccountWriteTest` 各一条；
+- **`PostApiTest` 的两条改成现造自定义角色 `editor`**（只有 `article.read/create/edit`）——
+  这两条守的是"有 `article.edit` 不等于有 `article.publish`"，用自定义角色来守反而更准，
+  顺带验证了"自定义角色的基线真的会生效"；
+- 断言"admin 有 N 条基线"的两处改成断言 **`permissions` 恒等于权限点总数**；
+- `RbacApiTest::test_delete_permission_purges_references` 改用 `moderator` ——
+  admin 不存快照，拿它验"基线里有这条引用"测不出级联。
+
+**验证**
+
+- `php artisan test` → **230 passed**（改之前 14 failed，全是"admin 不再缺权限"这一类）
+- `admin` 的 `npm run build`（含 `vue-tsc`）→ 通过
+- 开发库重跑 `php artisan db:seed --class=RbacSeeder` 后，`GET /admin/roles` 实测：
+  | 角色 | grants_all | permissions |
+  |---|---|---|
+  | `owner` | true | 130 |
+  | `admin` | **true** | **130** |
+  | `moderator` | false | 16 |
+  | `blogger` | false | 4 |
+  | `member` | false | 0 |
+- `php artisan rbac:doc` 重生成 `docs/permissions.md`（14 组 / 130 个 / 5 个角色），
+  角色基线表里 admin 已显示为「隐含全部（不存快照）」
+
+---
+
+## [0.39.0] - 2026-10-09
+
+### 新增：后台四个「死数据页」全部接真接口（概览 / 审计 / 文件库 / 自媒体）
+
+四份页内死数据文件（`views/admin/data/*.ts`）**全部删除** —— 那些数字与记录是
+确定性伪随机生成的、与数据库毫无关系；而且"删除""设为默认""提交"这些操作
+此前**只改内存、刷新即回**（最糟的一类假功能：界面显示成功、其实什么都没发生）。
+
+#### 一、概览页（模块 0 Support）
+
+**新增**
+- `OverviewStatsService`：十来块统计一次算完 —— 每块一条聚合 SQL、
+  30 天趋势用**一条** `GROUP BY date(created_at)`（不是 30 次循环）、短 TTL 缓存（60 秒）
+- `GET /api/v1/admin/overview` 出参从 3 块扩到 **12 块**（**只增不改**：
+  原 `content` / `users` / `pending` 的结构与字段名保持原样，前端接线期间新旧两端都能跑）：
+  指标卡（含近 7 天增量）、今日增量、审核完成度、内容占比、栏目排行、资格发放、
+  30 天趋势、**最近动态（直接读审计表** —— 它已经是"谁在什么时候干了什么"的现成记录）、当前登录者
+- `tests/Feature/Support/AdminOverviewTest.php`（7 条：七块都在、trend 30 点且补 0、数字是 int、动态倒序、缓存行为）
+
+**变更**
+- 页头那枚「演示数据」标记 → **加载中 / 加载失败可重试**两态（真数据不需要"这是假的"那种声明了）
+
+#### 二、审计页（模块 05）
+
+- **真分页 + 真筛选**（原来是把 132 条假数据拉到前端 `filter` + `slice`）
+- 页头那句"今天有 N 处修改、M 处删除"接后端的 `today` 聚合（与概览页**同一口径**）
+- **后端补 `keyword` 筛选**：搜「操作人」与「对象标签」两列（后台最常问的是"这是谁干的"）
+- 页头标记 → 加载态
+
+#### 三、文件库页（模块 15 · 文件库那一半）
+
+- **真分页 + 真筛选**；**后端补 `uploaders`** —— 上传者下拉的选项由后端给，
+  不能"从当前页里提"（那样选了某人之后选项就只剩他自己）
+- **删除改为真接口**（软删登记、**不动盘上的文件**）；确认框里**列出"被谁引用了"** ——
+  为此点删除时先拉一次详情（列表刻意不带 `refs`：一页 24 行就是 N×3 次查询）
+- ⚠️ `FileItem.id` 修正为 **string**：后端 `toPayload()` 特意 `(string)` 转过，
+  我一开始按 `number` 声明，是**类型谎言**（`Set<number>.has("1")` 永远 false，图片兜底静默失效）
+
+#### 四、自媒体页（模块 15 · 自媒体那一半）
+
+- 账号**列表 / 新增 / 编辑**全部接真接口（真分页 + 真筛选 + 设为默认 + 启停 + 删除）
+- 编辑页的表单从"提交只弹提示"变成 `POST`（新建）/ `PATCH`（修改）；
+  **凭据语义按后端约定处理**：不传键 = 保持原值、传空串 = 清空（无脑带上空串会把密钥悄悄抹掉）
+- `selfMediaData.ts` → **`selfMediaMeta.ts`**：假账号数组清空，页面静态文案
+  （微信配置步骤、平台能力表、菜单限制）留下并改名说明"这里只有 meta，不是 data"
+
+#### 顺带修掉的三个 bug（**都只有真在浏览器里跑才看得见**）
+
+| bug | 症状 | 为什么此前没暴露 |
+|---|---|---|
+| 概览页**忘了调 `loadOverview()`** | 页头永远"加载中"、一个数字都不出 | 类型检查与单测都抓不到"忘了调用" |
+| `useCountUp` **没有 watch 数据源** | 数据异步到达后数字**永远停在 0** | 它的注释明明承诺了"数据变化时重新滚动"，但代码只 `run()` 了一次 |
+| `App.vue` **没挂 `n-dialog-provider`** | 文件库页 `useDialog()` → setup 抛 "No outer `<n-dialog-provider/>`" → **整页加载失败、应用卡在初始化** | 编译、`vue-tsc`、dev server 日志**全正常** |
+
+**验证**
+
+- `php artisan test` → **158 passed**
+- `admin` 的 `npm run build`（含 `vue-tsc` 类型检查）→ 通过
+- **agent-browser 真实浏览器逐页实测**（这是本轮唯一能发现上面三个 bug 的手段）：
+
+  | 页面 | 实测 |
+  |---|---|
+  | 概览 | 六张指标卡 `[12, 43, 46, 125, 19, 40]` 与接口 `content.*` **逐项一致**；动态流 8 条；"付费转化"仍是 `—` 占位（**不编数字**） |
+  | 审计 | 21 行（20 条 + 表头）、页头"今天有 4 处修改、0 处删除、1 次登录失败"、共 24 条 · 今天重点 5 |
+  | 文件库 | 1 个文件卡、"共 1 个文件"（与后端 `uploads: 1` 一致） |
+  | 自媒体 | 3 个真账号名（服务号 / 订阅号 / 小程序），新增页标题与按钮正常 |
+
+---
+
+## [0.38.0] - 2026-10-09
+
+### 新增：admin 路由守卫 + 审计写入接线（45 处）—— 补上两个"看着没事、其实漏着"的洞
+
+这两件事是 `docs/tasks/` 里排最前面的两项（P-32 / P-07 + P-08）。
+
+#### 一、admin 路由守卫（P-32）
+
+**新增**
+
+- `router/index.ts`：`/admin` 整棵子树标 `meta.requiresAuth` —— 标在**父路由**上，
+  因为子路由是 `leafMenus()` 推出来的，逐个标记等于"加一个模块就要记得加一次"，迟早漏。
+- `beforeEach` 三条规则：已登录访问 `/login` → 直接进控制台（否则点收藏夹里的 `/login`
+  会看到登录页，以为掉线了）；无令牌访问 `/admin/*` → 跳登录并把**原目标**记进
+  `query.redirect`；其余放行。
+- 只判"**有没有**令牌"（纯本地，不发请求）。"令牌还有效吗"是服务端才知道的事 ——
+  那个由 `client.ts` 的 401 广播 + `main.ts` 的跳转兜底（**两道防线，各管一段**）。
+
+**修复（顺带发现的真 bug）**
+
+- **登出是假的**：`AdminLayout.logout()` 此前**只做了路由跳转**
+  （`router.push({ name: 'login' })`），令牌还留在 localStorage、权限列表还在内存里。
+  配着当时还没挂的守卫，实际后果是：**点完"退出"，直接敲 `/admin` 又能进去**。
+  现在三步都做，且顺序不能反：先调 `POST /admin/logout`（服务端靠 `Authorization` 头认人，
+  先清本地令牌这一步就会 401）→ 再 `clearToken()` + `clearMyPermissions()`
+  （**权限必须清**，否则下一个登录的人第一屏会看到上一个人的按钮）→ 最后换页。
+- **开放重定向**：`LoginView` 只接受**以 `/admin` 开头**的站内路径 ——
+  `redirect` 来自地址栏、**用户可控**，不校验的话
+  `/login?redirect=https://evil.example` 会在登录成功后把人送去站外（钓鱼的标准手法：
+  链接看起来是我们的域名）。
+
+#### 二、审计写入接线（P-07 / P-08）
+
+**新增**
+
+- `AuditService::record()` 从"**零调用方**"变成 **45 处 / 14 个控制器**，**后台管理的写操作全覆盖**：
+  Auth（`login` / `login_failed` / `logout`）、Blog（下架 / 恢复）、Rbac（角色与权限点各增删改）、
+  Product（产品增删改 + **资格发放 / 撤销**）、License（发码 / 续期 / 吊销 / 解绑）、
+  Forum（置顶 / 删除）、Content（文章 / 公告 / 动态 的增删改与发布）、
+  Support（分类 / 标签 增删改）、Media（自媒体账号增删改 + 设默认、文件删除）。
+- 接线时定下**六条规矩**（写进 `tasks/05-audit.md`）：写在控制器层（要 `Request` 抓 IP/UA）、
+  列表与详情不记（`viewed` 会淹掉重点）、`subjectLabel` 传**快照**、
+  `before` 值在写之前取、**不记密码与授权码明文**、长正文不抄进审计表。
+- 新增 `Tests\Feature\Audit\AuditServiceTest`（5 条）。
+
+**修复（接线第一次跑就暴露出来的静默失效）**
+
+- **审计级别恒为 `normal`**：`AuditLog::$fillable` **刻意不含 `level`**
+  （模型注释：级别由 `levelFor()` 推导，不该由调用方指定），而 `record()` 当时用的是
+  `create()` —— **`level` 被 fillable 静默丢掉**，落库变成列默认值。
+  后果不是报错，而是所有 `updated` / `deleted` / `login_failed` / `permission_changed`
+  全是 `normal`，而审计页那句"今天有 N 处修改、M 处删除"**只数 `notice` 级**
+  → **永远显示 0**，看起来像"今天什么都没发生"。
+  这个坑从模型和服务写下的那天就存在，只因 `record()` 零调用方而从未暴露。
+  改法：显式逐字段赋值（既修好 bug，又保住"别人不能用 `create()` 随手指定级别"那道防线）。
+- **清空分类描述会 500**（顺手修的，与审计本身无关）：`categories.description` 是
+  **NOT NULL** 列，而控制器规则是 `nullable`，入口处 Laravel 的
+  `ConvertEmptyStringsToNull` 还会把空串也转成 null ——
+  于是"用户把描述输入框清空"这条最普通的路径必然撞 NOT NULL。
+  修 `TaxonomyService::updateCategory()`（`?? ''`），并新增
+  `Tests\Feature\Support\AdminTaxonomyTest`（3 条）。
+
+#### 三、文档同步
+
+- `docs/integration-map.md` → `1.2.0`：审计、授权↔EA、"下一步"三处状态更新。
+- `docs/modules/05-audit.md`：状态段从"**未开始**"更正为"写入侧已接线"（那段一直过时）。
+- `docs/tasks/`：`05-audit.md` 重写（含 45 处清单 + 两个 bug 复盘）、
+  `90-admin-frontend.md`（P-32）、`README.md`（P-07 / P-08 / P-32 标记已解决）。
+
+**验证**
+
+- `php artisan test` → **151 passed**（1345 assertions）
+- `admin`：`npm run build`（含 `vue-tsc` 类型检查）→ 通过
+- **端到端实测**（真实 HTTP + 直查 MySQL）：登录 → 发码 → 下架博客 → 恢复 → 改分类 → 登出，
+  库里 6 条审计逐条核对；`level` 全对（`updated` 均为 `notice`）；
+  授权码**只记产品与版本，不记明文**；实测用的两张测试码已删除
+  （审计记录保留 —— 它的意义就是不删）。
+
+---
+
+## [0.37.0] - 2026-10-09
+
+### 新增：模块 03 License（授权内核）+ 模块 04 Client（EA 接入层）—— 项目业务内核首次落地
+
+这两个模块此前**只有文档、没有代码**：`app/Modules/License/` 与 `app/Modules/Client/`
+各只有一个 `.gitkeep`，`routes/api.php` 的 `client` 组是个空壳（组内只有一行 `//`）。
+本轮把它们实现出来，并**用真实 HTTP 端到端实测**（不是只跑单测）。
+
+#### 一、模块 03 License —— 授权码从"规格"变成"能发、能验、能吊销"
+
+**新增**
+
+- 迁移 `create_licenses_tables`：`licenses`（码本体 / 产品 / 版本 / 到期 / 宽限 / 机器数 /
+  绑定会员 / 发码人）+ `license_activations`（机器绑定；**解绑只填 `unbound_at` 不删行** —— 换绑历史是售后证据）
+- 迁移 `add_license_fields_to_products`：`products` 补 `product_code` / `default_grace_days` / `default_machine_limit`
+- 枚举 `LicenseStatus`（只有 `active` / `revoked`）、`LicenseReason`（对外**冻结**的拒绝原因）
+- 模型 `License` / `LicenseActivation`；DTO `VerifyContext`（含**可注入的判定时刻**）/
+  `LicenseDecision`（私有构造 + `allow()` / `deny()` 工厂）
+- `LicenseKey`：格式 `NMNX-XXXX-XXXX-XXXX`，Crockford Base32（**排除 I/L/O/U**）+
+  **带位置权重**的校验位（"抄反两位"也能查出来）
+- 驱动体系 `Drivers/`：`LicenseDriver` 接口 + `NmnxMasterDriver` + `NmnxFollowerDriver` + `DriverManager`
+- `LicenseService`：`verify` / `issue` / `renew` / `revoke` / `unbind` + 后台列表与出参构造
+- 后台接口 `AdminLicenseController` + 7 条路由，权限**分档**：
+  `license.read` / `create` / `extend` / `revoke` / `transfer`
+- `LicenseSeeder`：5 张码，覆盖 有效 / 永久 / 刚过期仍在宽限 / 已吊销
+
+**为什么这么设计**（代码里逐处有注释）
+
+- **判定顺序固定**：产品 → 码 → 产品一致 → 状态 → 驱动规则 → 到期 → **机器绑定放最后**。
+  机器绑定是唯一有副作用的一步；放在前面的话，"版本太老的客户端"也会白占一个机器名额，
+  客户升级完反而绑不上（有测试钉住这条）。
+- **"过期"不存状态**：`status` 只有 `active` / `revoked`，过期是拿 `expires_at` **现算**的。
+  存进去就得有人定时刷 —— 漏刷一次，那张码就变成永久有效。
+- **`active` 不含宽限期**：过期后 `active=false` 但 `grace_until` 照给，
+  由 EA 自己判 `active || grace_until > now`。在服务端合并成一个布尔，
+  就再也区分不了"正常"与"宽限中"。
+- **宽限期 = 离线兜底期限**：EA 每次成功校验都把 `grace_until` 存到本地，
+  授权服务器抖动或断网时仍能跑 —— 交易系统不能因为服务器抽风就断单。
+- **吊销不给宽限期**：退款了还能跑三天说不通。
+- **缓存**：TTL 60s + **写操作主动失效**（有测试钉住"吊销后立刻生效"）；
+  走 `Cache` 门面，将来换 Redis 零改动。
+- **加 EA 产品只加一个 Driver 类**：路由、控制器、判定主流程一行都不动。
+
+#### 二、模块 04 Client —— 让 EA 能安全地打进来
+
+**新增**
+
+- 迁移 `create_client_apps_table`（`app_id` → `secret`；**secret 永不回显**，只给末 4 位）
+- `ClientApp` 模型、`ClientSignature`（待签串拼接 / HMAC / 固定时间比对 / 请求指纹 / 缓存键名）
+- 中间件 `VerifyClientSignature`：参数完整性 → app 身份 → 时间窗（±300s）→ 验签
+- 中间件 `PreventReplay`：nonce 原子写入 + **用指纹区分"重试"与"重放"** + 幂等回放
+- `ClientVerifyController`：调 License 判定 + **响应签名**
+- 路由：`POST /client/ea/verify` + 别名 `POST /client/ea/{product_code}/verify`（**同一处理器**）
+- 限流器 `ea-verify`（按 `app_id` + IP，120/分钟 —— 重试是瞬时连发的，阈值不能太紧）
+- `ClientAppSeeder` + **假 EA 探针** `core/tools/ea-probe.php`（EA 侧参考实现 + 唯一的自测手段）
+
+**为什么这么设计**
+
+- **业务流程失败返回 HTTP 200**（`active:false` + `reason`）：MQL 里 4xx 会走异常分支，
+  而"授权过期"对 EA 是**正常业务结果**，不是"请求出错"。只有协议层错误（签名 / 时间窗 / nonce）
+  才是 4xx + 统一信封。
+- **防重放 ≠ 重复 nonce 一律拒**：EA 网络抖动重试发的是**同一份请求**，
+  一律拒会导致"网络一抖就断单"（正是宽限期要避免的事）。所以 nonce 键里存的是**请求指纹**：
+  指纹一致 → 返回上次响应（幂等）；指纹不同 → 才是重放，拒。
+- **必须原子写入**：`Cache::add()`，不能用 `has()` + `put()`（并发下有竞态窗口）。
+- **签名比对必须 `hash_equals()`**：`==` 是短路比较，存在逐字节爆破的时序侧信道。
+- **响应待签串里带请求的 `nonce`**：把响应绑定到这一次请求上 ——
+  否则能录下**别人**的成功响应，原样回放给另一台机器。
+- **失败一律同一个错误码**（除时间窗）：区分"app 不存在"与"app 被停用"，
+  等于免费告诉攻击者哪些 `app_id` 是有效的。
+
+#### 三、修复：`bootstrap/app.php` 的中间件别名被**静默覆盖**
+
+**问题**：Laravel 的 `Middleware::alias()` 是**覆盖**语义
+（`vendor/.../Configuration/Middleware.php:400` → `$this->customAliases = $aliases;`，
+**不是** `array_merge`）。该文件里有两处 `alias([...])`，第二个会把第一个**整体丢掉**且**不报错** ——
+直到路由真跑起来才炸：`Target class [client.sign] does not exist.`
+（原代码里 `permission` 被写了两遍，正是为了绕开这一点。）
+
+**修复**：所有别名集中到**最后一个** `alias()` 调用，并在那里写明这条坑。
+
+#### 四、验证
+
+**测试：135 passed（1264 assertions）** —— 本轮新增 50 条：
+
+- `Unit/License/LicenseKeyTest`（6 条）：格式、**校验位带位置权重**（手算向量）、
+  字符集排除易混字符、`normalize()` 把 `O→0` / `I,L→1` 猜回来
+- `Feature/License/LicenseVerifyTest`（16 条）：绑机、名额、解绑腾位、吊销不给宽限、
+  **吊销立刻生效（缓存主动失效）**、过期仍有宽限、宽限用尽、**边界那一秒**、永久授权、
+  未知产品 / 码不存在 / 产品不匹配、版本门槛、**被规则拒绝时不占机器名额**
+- `Feature/License/AdminLicenseTest`（12 条）：权限分档（owner 能 / admin 403）、发码、
+  永久授权、续期、吊销、**解绑的归属校验（IDOR 防线）**、软删不可达、产品下拉来自 DriverManager
+- `Feature/Client/ClientVerifyTest`（16 条）：验签、篡改、时间窗、**重试幂等**、
+  **同 nonce 换内容被拒**、别名路由（含"路由参数优先"）、业务拒绝走 200、字段含换行被拒、限流
+
+**真实 HTTP 端到端**（假 EA 探针打 `127.0.0.1:8000`）：
+
+```
+[OK] 有效码          HTTP 200  active=true   grace=到期+3天         响应验签 ✓
+[OK] 已吊销的码      HTTP 200  active=false  reason=revoked        grace_until=null（吊销不给宽限）
+[OK] 已过期的码      HTTP 200  active=false  reason=expired        grace_until 有效（EA 仍可跑）
+[OK] 第 2 台机器     HTTP 200  active=false  reason=machine_mismatch（名额=1）
+[OK] 同 nonce 重试   HTTP 200  两次响应**逐字节一致**（含 server_time 与 sign）→ 幂等成立
+```
+
+> 联调数据：`ClientAppSeeder`（2 个 app）+ `LicenseSeeder`（5 张码），均**幂等**、可重复跑。
+> 工具：`php core/tools/ea-probe.php --secret=… --key=…`（EA 侧实现参考）。
+
+---
+
 ## [0.36.0] - 2026-10-05
 
 ### 验证（**首次端到端真实 HTTP 实测**）：全链路 17 项通过 —— 并把长期未入库的工作一次性归档

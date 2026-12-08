@@ -1,0 +1,11 @@
+{
+  "listen": "127.0.0.1:18080",
+  "prefix": "/x-请替换为随机前缀",
+  "token": "请替换为至少16字符的随机令牌",
+  "short_key_file": "/etc/nmnnx/sgsp/short.key",
+  "leaf_cert_file": "/etc/nmnnx/sgsp/leaf.cert",
+  "long_pub_file": "/etc/nmnnx/sgsp/long.pub",
+  "signer_url": "http://127.0.0.1:18081/x-签发机前缀",
+  "signer_token": "签发机令牌",
+  "token_ttl": 60
+}

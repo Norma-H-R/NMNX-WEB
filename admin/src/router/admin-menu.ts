@@ -158,6 +158,18 @@ export const ADMIN_MENUS: AdminMenu[] = [
   },
   {
     /*
+     * 授权码（SGSP 长短钥）。
+     * 只做发码与只读校验；5 秒心跳口令由客户端 / 管理软件拉取。
+     * ⚠️ 与「产品资格」「NMNX 授权」是三套独立系统，别混。
+     */
+    key: 'admin-sgsp',
+    path: 'sgsp',
+    title: '授权码',
+    icon: 'shield',
+    component: () => import('@/views/admin/LicenseView.vue'),
+  },
+  {
+    /*
      * 资格申请（测试 / 观摩）。
      *
      * 摆在「产品」旁边而不是塞进系统设置：它是产品域的一条**业务流**
@@ -171,6 +183,61 @@ export const ADMIN_MENUS: AdminMenu[] = [
     title: '资格申请',
     icon: 'product',
     component: () => import('@/views/admin/TrialApplicationView.vue'),
+  },
+  {
+    /*
+     * 版主申请（模块 11 Forum）。
+     *
+     * 摆在「资格申请」正下方：两者是**同一类东西** —— 用户在官网填表、
+     * 运营在后台联系并决定。放在一起，运营一眼就知道"申请类的活有两条队列"。
+     *
+     * ⚠️ 它与「论坛」那一页不是一回事：论坛页管的是**已发布的内容**（帖子/版块），
+     *    这一页管的是**想当版主的人**。所以它是独立一级菜单，不塞进论坛页。
+     *
+     * ⚠️ 权限是 `forum.moderator`（"通过或驳回版主申请"），
+     *    与看列表的 `forum.read` 分开：能看申请 ≠ 能给人挂版主。
+     */
+    key: 'admin-moderator-applications',
+    path: 'moderator-applications',
+    title: '版主申请',
+    icon: 'forum',
+    component: () => import('@/views/admin/ModeratorApplicationView.vue'),
+  },
+  {
+    /*
+     * 客户端检测（模块 18）。
+     *
+     * 摆在这里的原因：它是**运营日常盯的一屏**（谁掉线、谁被封、哪个账号在哪台机器上），
+     * 与「资格申请」「版主申请」同属"每天要看一眼"的那一档，不塞进系统设置。
+     *
+     * ⚠️ 数据全部来自客户端上报，**后台不能新增客户端** —— 页面上没有"新建"按钮是刻意的。
+     * ⚠️ 权限两档：`client.read` 看 / `client.notify` 下发封禁或到期通知（含解封）。
+     *    只有 `client.read` 的人能看到列表与详情，但看不到任何会改状态的按钮。
+     */
+    key: 'admin-client-monitor',
+    path: 'client-monitor',
+    title: '客户端检测',
+    icon: 'client',
+    component: () => import('@/views/admin/ClientMonitorView.vue'),
+  },
+  {
+    /*
+     * 积分商品（模块 07 Member）。
+     *
+     * 摆在「资格申请」下面：它们都是**运营手边的日常事**（配商品、处理申请），
+     * 而同一条线的东西放在一起比按模块拆更顺手。
+     *
+     * ⚠️ 它管的是**官网积分商城的货架** —— 不是产品目录（`admin-product`），
+     *    也不是授权码（那是「产品与授权」域）。积分是一种货币，
+     *    商品的价格是"要花多少分"。
+     *
+     * ⚠️ 后端权限两档：`point.product.read` 看 / `point.product.manage` 改。
+     */
+    key: 'admin-points',
+    path: 'point-products',
+    title: '积分商品',
+    icon: 'product',
+    component: () => import('@/views/admin/PointsView.vue'),
   },
   {
     /*
