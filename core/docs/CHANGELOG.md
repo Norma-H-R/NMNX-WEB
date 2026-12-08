@@ -9,6 +9,39 @@
 
 ---
 
+## [0.53.2] - 2026-12-09
+
+### 修复：face 换页时序 / 后退动画 / 详情页刷新
+
+#### 换页时序
+
+- `usePageVeil.transitionTo` 改回「**闸门完全合上之后**才 `navigateTo`」。
+  之前是合拢到 55% 就换路由，旧页已卸载、新页还没渲染，中缝里会露出空白/旧页脚。
+  揭开时机仍由 `page:finish` 决定，数据没回来就继续盖着 —— 两个问题同时解决。
+
+#### 后退 / 前进
+
+- 新增 `transitionFromHistory()`：监听 `window.popstate`，播放一次短时长完整合拢 + 揭开
+  （`is-pop` 把门时长压到 0.30s / 0.42s）。浏览器后退、前进再也不是"瞬间换页"。
+
+#### 详情页刷新回首页
+
+- 根因：nginx 的 `location /` 回退到 `/index.html`（预渲染的首页），未预渲染的详情页
+  刷新就落到首页。已改为回退到 Nuxt 的 SPA 壳 `/200.html`。
+  实测 `/blog/demo-blog-13/` 刷新后仍是详情页（URL 与标题都对）。
+- 同时用 `NUXT_PUBLIC_API_BASE=http://134.175.27.80` 重新 `nuxt generate`，
+  修复预渲染时 API 取不到导致 `/blog` 静态 HTML 显示「0 篇」的问题（现在 29 篇）。
+
+#### 验证（生产 Playwright）
+
+- `/blog/`：29 篇；`/blog/demo-blog-13/` 刷新后同 URL、标题正确。
+- 点击换页：`covering` 期间 URL 不变，`covered` 后才变成 `/blog`（无空白闪烁）。
+- 后退：`covering is-pop → covered is-pop → revealing is-pop → idle`。
+- 部署：face 静态包 103 个文件覆盖，备份 `face-backup-20261209064430.tgz`；
+  nginx 配置备份 `134.175.27.80.conf.bak-20261209064236`。
+
+---
+
 ## [0.53.1] - 2026-12-09
 
 ### 修复 / 补齐：授权码后台重做（历史、批量、统计、服务状态）

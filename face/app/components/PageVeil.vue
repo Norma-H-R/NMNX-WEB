@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { usePageVeil } from '~/composables/usePageVeil'
+import { notifyPageReady, transitionFromHistory, usePageVeil } from '~/composables/usePageVeil'
 
 /**
  * 换页过渡：上下两扇"闸门"合拢 → 中缝亮起一道光刃 → 换页 → 反向揭开。
@@ -18,11 +18,40 @@ import { usePageVeil } from '~/composables/usePageVeil'
  * 视觉上完全不存在，pointer-events 也已经关掉。
  * 换成 visibility 切换的话，元素刚变可见的那一帧 transform 过渡有概率被跳过。
  */
-const { phase } = usePageVeil()
+const { phase, pop } = usePageVeil()
+
+// 换页过渡"什么时候可以揭开"的信号源。
+//
+// 博客、论坛这些页面都是 `await useAsyncData(...)`：数据不回来，Suspense 就会
+// 继续挂着旧页面。只按固定时长揭开的话，揭开那一刻还是旧页面 —— 也就是
+// "动画放完了才换页"。这里在 `page:finish`（新页面异步 setup 真正解析完）时
+// 通知过渡状态机，让闸门多盖一会儿，等新页面就绪再打开。
+//
+// 为什么注册在组件里：模块级 composable 拿不到 Nuxt 实例（useNuxtApp 只能在
+// setup 中调用），所以 hook 放这儿，通过 notifyPageReady 把信号回传过去。
+const nuxtApp = useNuxtApp()
+nuxtApp.hook('page:finish', () => {
+  notifyPageReady()
+})
+
+// 浏览器前进 / 后退：没有 goWithVeil 的点击可包，URL 会在 popstate 时直接变。
+// 这里播放一次更短的合拢 + 揭开，至少让"页面换了"有一个明确反馈。
+// 必须在组件里注册（模块级拿不到生命周期），卸载时移除避免 HMR 叠加监听。
+function onPopState() {
+  void transitionFromHistory()
+}
+
+onMounted(() => {
+  window.addEventListener('popstate', onPopState)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('popstate', onPopState)
+})
 </script>
 
 <template>
-  <div class="veil" :class="`is-${phase}`" aria-hidden="true">
+  <div class="veil" :class="[`is-${phase}`, { 'is-pop': pop }]" aria-hidden="true">
     <div class="half half-top">
       <span class="half-grid" />
       <span class="half-sheen" />
@@ -258,6 +287,21 @@ const { phase } = usePageVeil()
   50% {
     opacity: 0.45;
   }
+}
+
+/* 前进/后退：URL 已经变了，没有"先盖上"的机会，用更短但完整的合拢+揭开 */
+.veil.is-pop .half,
+.veil.is-pop .blade {
+  transition-duration: 0.30s;
+}
+
+.veil.is-pop.is-revealing .half,
+.veil.is-pop.is-revealing .blade {
+  transition-duration: 0.42s;
+}
+
+.veil.is-pop .hud {
+  transition-duration: 0.18s;
 }
 
 /* 关掉动效时：时长压到瞬时，但两扇门仍然会"到位"，换页照常不穿帮 */
