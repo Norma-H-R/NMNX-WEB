@@ -7,7 +7,7 @@
 ## 0. 一句话状态
 
 三端 + SGSP 授权服务都已上线并验证通过；后台授权码已拆成「列表 / 生成 / 验证」三页。
-**唯一没完成的动作是 Git 推送**（本地提交 `47fb21e`，`origin/main` 还停在 `d8a1a9c`，当时 GitHub 443 连不上）。
+代码已推送到 `origin/main`（最新 `15b282c`）。
 客户端（DLL/EA）消费 v3 心跳口令仍是二期。
 
 ## 1. 当前能用的东西
@@ -212,7 +212,8 @@ print(c.exec_command('hostname')[1].read().decode())
 
 ## 10. 已知问题 / 待办
 
-1. **Git 未推送**：本地 `47fb21e`（三页 + 路由修复），`origin/main` 在 `d8a1a9c`；当时 `github.com:443` 连接重置。网络恢复后 `git push`。
+1. **Git 已推送**：三页重构 `47fb21e`、文档 `15b282c` 都已在 `origin/main`。若后续 push 遇到
+   `Recv failure / Could not connect`，是 GitHub 网络问题，稍后重试即可。
 2. **DLL/EA 二期**：v3 心跳口令、叶子证书链、管理软件每 5 秒中继都还没做。
 3. **官网博客封面**：数据里是 `https://cdn.nmnx.local/...`，域名不存在，封面裂图（演示数据问题）。
 4. **权限**：后台「授权码」需要 `license.read` / `license.create`；非超管角色要在 RBAC 中授权。
@@ -244,7 +245,7 @@ NUXT_PUBLIC_API_BASE=http://134.175.27.80 npx nuxt generate
 ## 12. 下一个对话的起手清单
 
 1. 读 `HANDOFF.md`、`docs/OVERVIEW.md`、`HANDOFF.local.md`；
-2. `git status -sb`：确认 ahead 1，网络恢复后先 `git push`；
+2. `git status -sb`：确认工作区状态与远程同步（最新应在 `15b282c` 之后）；
 3. 查服务：服务器 `systemctl is-active sgsp-server`、`ss -lntp | grep 18080`；本机签发机 18081、隧道 18081；
 4. 跑一次 SGSP 链路自测（issue/token/verify），确认长钥与隧道都在线；
 5. 查 MySQL 与后台三页（列表/生成/验证）；
