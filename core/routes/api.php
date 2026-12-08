@@ -844,6 +844,9 @@ Route::prefix('v1')->group(function () {
             Route::get('/sgsp/codes', [SgspController::class, 'codes'])
                 ->middleware('permission:license.read');
 
+            Route::get('/sgsp/products', [SgspController::class, 'products'])
+                ->middleware('permission:license.read');
+
             Route::post('/sgsp/token', [SgspController::class, 'token'])
                 ->middleware('permission:license.read');
 

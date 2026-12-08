@@ -24,6 +24,7 @@ declare(strict_types=1);
  */
 namespace App\Modules\Sgsp\Http\Controllers;
 
+use App\Modules\Product\Models\Product;
 use App\Modules\Sgsp\Models\SgspCode;
 use App\Modules\Sgsp\Services\SgspClient;
 use App\Modules\Support\Http\ApiResponse;
@@ -146,6 +147,12 @@ final class SgspController
 
         $now = Carbon::now()->getTimestamp();
 
+        // 产品编号 → 名称：列表里直接显示项目名，别让人对着数字猜
+        $productIds = collect($paginator->items())->pluck('product')->filter()->unique()->values();
+        $productNames = $productIds->isEmpty()
+            ? collect()
+            : Product::query()->whereIn('id', $productIds)->pluck('name', 'id');
+
         $items = collect($paginator->items())->map(fn (SgspCode $row): array => [
             'id' => $row->id,
             'code' => $row->code,
@@ -153,6 +160,7 @@ final class SgspController
             'broker' => $row->broker,
             'tier' => $row->tier,
             'product' => $row->product,
+            'product_name' => $row->product ? (string) ($productNames[$row->product] ?? '') : '',
             'expire_at' => $row->expire_at,
             'demo' => $row->demo,
             'note' => $row->note,
@@ -176,6 +184,24 @@ final class SgspController
                     ->count(),
             ],
         );
+    }
+
+    /**
+     * 生成页的项目下拉：直接取 products 表（id / 名称）。
+     *
+     * 约定：SGSP 的产品编号使用 `products.id`，EA 的 `SetProduct()` 与这里保持一致。
+     * 这样后台看到的是项目名，而不是一串数字。
+     *
+     * @return JsonResponse
+     */
+    public function products(): JsonResponse
+    {
+        $items = Product::query()
+            ->orderBy('sort')
+            ->orderBy('id')
+            ->get(['id', 'name', 'slug']);
+
+        return ApiResponse::ok(['items' => $items]);
     }
 
     /**

@@ -70,11 +70,18 @@ export interface SgspCodeItem {
   broker: string
   tier: number
   product: number
+  product_name: string
   expire_at: number
   demo: boolean
   note: string
   admin_name: string
   created_at: string | null
+}
+
+export interface SgspProduct {
+  id: number
+  name: string
+  slug: string
 }
 
 export interface SgspCodeList {
@@ -144,4 +151,9 @@ export function createSgspToken(code: string): Promise<{ token: string; expires_
 /** 短钥服务状态（证书到期 / TTL） */
 export function fetchSgspStatus(): Promise<SgspStatus> {
   return apiRequest<SgspStatus>('/api/v1/admin/sgsp/status')
+}
+
+/** 生成页的项目下拉（products 表；SGSP 产品编号 = products.id） */
+export function fetchSgspProducts(): Promise<{ items: SgspProduct[] }> {
+  return apiRequest<{ items: SgspProduct[] }>('/api/v1/admin/sgsp/products')
 }

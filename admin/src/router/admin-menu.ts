@@ -159,14 +159,41 @@ export const ADMIN_MENUS: AdminMenu[] = [
   {
     /*
      * 授权码（SGSP 长短钥）。
-     * 只做发码与只读校验；5 秒心跳口令由客户端 / 管理软件拉取。
+     *
+     * 分成三个页面，而不是一个页面塞两个弹窗：
+     *   · 列表：历史 / 统计 / 搜索 / 复制 / 跳转验证；
+     *   · 生成：选项目、档位、到期方式、数量，发完直接复制分发；
+     *   · 验证：模拟客户端环境做只读校验。
+     *
      * ⚠️ 与「产品资格」「NMNX 授权」是三套独立系统，别混。
      */
-    key: 'admin-sgsp',
+    key: 'admin-sgsp-group',
     path: 'sgsp',
     title: '授权码',
     icon: 'shield',
-    component: () => import('@/views/admin/LicenseView.vue'),
+    children: [
+      {
+        key: 'admin-sgsp',
+        path: 'sgsp',
+        title: '授权码列表',
+        icon: 'shield',
+        component: () => import('@/views/admin/LicenseListView.vue'),
+      },
+      {
+        key: 'admin-sgsp-issue',
+        path: 'sgsp/issue',
+        title: '生成授权码',
+        icon: 'plus',
+        component: () => import('@/views/admin/LicenseIssueView.vue'),
+      },
+      {
+        key: 'admin-sgsp-verify',
+        path: 'sgsp/verify',
+        title: '验证授权码',
+        icon: 'audit',
+        component: () => import('@/views/admin/LicenseVerifyView.vue'),
+      },
+    ],
   },
   {
     /*

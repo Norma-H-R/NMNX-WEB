@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { leafMenus } from './admin-menu'
+import { getToken } from '@/api/client'
 
 /**
  * 路由表。
@@ -24,9 +25,8 @@ import { leafMenus } from './admin-menu'
  * 子路由不在这里手写，而是从 router/admin-menu.ts 推出来 ——
  * 那个文件同时是侧栏菜单和页签标题的数据源，加模块只改那一处。
  *
- * 管理端没有匿名可看的内容，所以根路径直接落到登录页。
- * 登录守卫（未登录跳回 /login、已登录跳过 /login）等 core 的 Sanctum 接口
- * 就绪后再挂 —— 那时把 token 落到 pinia，在下面的路由上加 meta.requiresAuth 判断。
+ * 管理端没有匿名可看的内容，所以根路径直接落到登录页，
+ * 且 `/admin` 整棵子树标了 `meta.requiresAuth`（守卫见文件末尾）。
  */
 
 // 模块增强：让 route.meta.title / icon / affix 有类型，拼错字段名时编译期就能发现
@@ -35,25 +35,46 @@ declare module 'vue-router' {
     title?: string
     icon?: string
     affix?: boolean
+    /** 需要登录才能进（守卫据此拦人，见文件末尾的 `beforeEach`） */
+    requiresAuth?: boolean
   }
 }
 
 const router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
+  /*
+   * 路由 base 固定为 `/`，**不要**用 `import.meta.env.BASE_URL`。
+   *
+   * 后台部署在 `/admin/` 下（Vite 的 base 也是 `/admin/`，资源才带前缀），
+   * 但路由表里的路径本身已经写了 `/admin`。若这里再用 `/admin/` 当 base，
+   * 浏览器地址 `/admin/sgsp` 会被剥成 `/sgsp`，再去匹配 `/admin/sgsp` —— 永远匹配不到，
+   * 表现就是整页空白（只剩过渡遮罩）。
+   *
+   * 所以：Vite base 管资源前缀，路由 base 用 `/`，路由路径自己带 `/admin`。
+   */
+  history: createWebHistory(),
   routes: [
     {
       path: '/',
-      redirect: { name: 'login' },
+      redirect: { name: 'admin-overview' },
     },
     {
-      path: '/login',
+      path: '/admin/login',
       name: 'login',
       component: () => import('@/views/LoginView.vue'),
+      meta: { title: '登录' },
     },
     {
       path: '/admin',
       // 外壳常驻，子路由在里面切换（也正因为常驻，页签栏才不会被切页面时重建）
       component: () => import('@/layouts/AdminLayout.vue'),
+      /*
+       * 登录要求标在**父路由**上，不逐个写在子路由里。
+       *
+       * 子路由是 `leafMenus()` 推出来的（还有两条文章编辑页），
+       * 逐个标记意味着"加一个模块就要记得加一次"—— 迟早漏。
+       * 标在父级上，整棵子树自动继承（Vue Router 的 `meta` 会沿路由记录合并）。
+       */
+      meta: { requiresAuth: true },
       children: [
         // 只展开叶子 —— "系统设置"这种分组没有自己的页面，不该占一条路由
         ...leafMenus().map((menu) => ({
@@ -92,6 +113,53 @@ const router = createRouter({
       ],
     },
   ],
+})
+
+/**
+ * 登录守卫。
+ *
+ * ## 为什么必须挂（这不是"锦上添花"）
+ *
+ *   后台是"没有匿名可看的内容"，但此前**没有守卫** —— 直接敲 `/admin/blog`
+ *   会真的把页面渲染出来，然后页面里每个请求挨个挨 401。表现是
+ *   "白屏 / 空列表闪一下，再跳登录页"，而不是进门就被拦住。
+ *
+ *   更糟的是**退出登录**：那时侧栏的"退出"只做了路由跳转，
+ *   令牌根本没清 —— 配着没有守卫，点完"退出"直接敲 `/admin` 又进去了。
+ *   （登出本身已在 `AdminLayout.logout()` 里补全：撤服务端令牌 + 清本地。）
+ *
+ * ## 三条规则
+ *
+ *   1. 去 `/login`：**已登录就别再登一次**，直接进控制台。
+ *      否则用户点收藏夹里的 `/login` 会看到登录页，以为掉线了。
+ *   2. 去 `/admin/*`：没令牌 → 跳登录页，并把**原目标**记进 `query.redirect`，
+ *      登录成功后回到他本来要去的那一页（不然每次都被扔回概览）。
+ *   3. 其余放行。
+ *
+ * ## 两道防线，各管一段（别把两者搞混）
+ *
+ *   - **这里**判的是"**有没有**令牌" —— 纯本地判断，不发请求。
+ *   - "令牌**还有效吗**"只有服务端知道：那个由 `client.ts` 收到 401 时
+ *     清令牌并广播 `nmnx:unauthenticated`、`main.ts` 监听后把人送回登录页。
+ *
+ *   ⚠️ 本地那份会话自带 24 小时过期，`getToken()` 会顺手清掉已过期的，
+ *      所以"过期了但没发过请求"这种情况也进不来。
+ *
+ * ⚠️ 这里**不拉权限**：权限由 `main.ts` 启动时拉、403 时重拉。
+ *    放这里会多一次重复请求，还会让守卫依赖网络（网络慢就卡在跳转上）。
+ */
+router.beforeEach((to) => {
+  const authed = getToken() !== null
+
+  if (to.name === 'login') {
+    return authed ? { name: 'admin-overview' } : true
+  }
+
+  if (to.meta.requiresAuth && !authed) {
+    return { name: 'login', query: { redirect: to.fullPath } }
+  }
+
+  return true
 })
 
 export default router
